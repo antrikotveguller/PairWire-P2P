@@ -1,4 +1,4 @@
-const SHELL_CACHE_NAME = 'pairwire-shell-v19';
+const SHELL_CACHE_NAME = 'pairwire-shell-v20';
 
 const APP_SHELL_FILES = [
   '',
@@ -87,7 +87,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== SHELL_CACHE_NAME)
+            .filter((key) => key !== SHELL_CACHE_NAME && key.startsWith('pairwire-shell-'))
             .map((key) => caches.delete(key))
         )
       )

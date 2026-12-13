@@ -1,5 +1,5 @@
 {
-  "id": "./",
+  "id": "./?app=pairwire-p2p",
   "name": "PairWire P2P",
   "short_name": "PairWire",
   "description": "Uygulama sunucusu olmadan WebRTC P2P iletişim kurar; el sıkışmada üçüncü taraf genel MQTT röleleri, sohbet ve dosya aktarımında şifreli DataChannel kullanır.",

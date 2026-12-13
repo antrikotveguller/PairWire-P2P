@@ -1,0 +1,6 @@
+{
+  "name": "KriptoHat P2P",
+  "description": "Sunucusuz, WebRTC ve otomatik üretilen tek kullanımlık 256-bit AES-GCM anahtarlı güvenli P2P iletişim ve 100 MB dosya transferi.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": []
+}

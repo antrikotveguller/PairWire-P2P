@@ -1,0 +1,1129 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss://broker.emqx.io:8084 wss://broker-cn.emqx.io:8084 wss://broker.hivemq.com:8884; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+    />
+    <meta name="theme-color" content="#000000" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PairWire" />
+    <title>PairWire P2P — WebRTC P2P Şifreli İletişim</title>
+    <meta
+      name="description"
+      content="Uygulama sunucusu olmadan WebRTC P2P iletişim kurar; el sıkışmada üçüncü taraf genel MQTT röleleri, sohbet ve dosya aktarımında şifreli DataChannel kullanır."
+    />
+    <meta
+      property="og:title"
+      content="PairWire P2P — WebRTC P2P Şifreli İletişim"
+    />
+    <meta
+      property="og:description"
+      content="Uygulama sunucusu olmadan WebRTC P2P iletişim kurar; el sıkışmada üçüncü taraf genel MQTT röleleri, sohbet ve dosya aktarımında şifreli DataChannel kullanır."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./css/main.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+  </head>
+  <body>
+    <div class="app-shell" id="appShell">
+      <div class="cmd-window-titlebar" id="cmdWindowTitlebar">
+        <div class="cmd-window-title-left">
+          <span class="cmd-window-icon" aria-hidden="true">PW&gt;</span>
+          <span class="cmd-window-path" data-i18n="cmdWindowPath">pairwire://p2p-session</span>
+        </div>
+        <div class="cmd-window-controls">
+          <button
+            type="button"
+            class="cmd-win-btn"
+            id="cmdTitleMinBtn"
+            title="Hızlı Kamuflaj (Hesap Makinesi)"
+            aria-label="Pencereyi gizle"
+          >
+            _
+          </button>
+          <button
+            type="button"
+            class="cmd-win-btn"
+            id="cmdTitleMaxBtn"
+            title="Tam Ekran Aç/Kapat"
+            aria-label="Tam ekranı aç veya kapat"
+          >
+            □
+          </button>
+          <button
+            type="button"
+            class="cmd-win-btn cmd-win-close"
+            id="cmdTitleCloseBtn"
+            title="Oturumu İmha Et ve Kapat"
+            aria-label="Oturumu imha et ve kapat"
+          >
+            X
+          </button>
+        </div>
+      </div>
+
+      <header class="topbar" id="topbar" role="banner">
+        <div class="topbar-brand">
+          <a href="./" class="brand-wordmark" data-i18n="brandWordmark">PAIRWIRE&gt; P2P_OTURUM</a>
+        </div>
+
+        <nav class="topbar-meta" aria-label="Oturum Durumu">
+          <span class="connection-state" id="connectionStateText" data-state="idle">
+            Hazır
+          </span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="meta-item tabular-nums" id="rttIndicator">RTT: —</span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="meta-item">ECDH P-384 + AES-256-GCM</span>
+        </nav>
+
+        <div class="topbar-actions">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="kbLayoutTopbarBtn"
+            data-keyboard-toggle="true"
+            aria-pressed="false"
+            title="Sanal klavye düzenini Varsayılan QWERTY ve Karışık arasında değiştir"
+          >
+            Varsayılan: QWERTY
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="virtualOnlyToggleBtn"
+            aria-pressed="false"
+            title="Fiziksel klavyeyi kilitle ve yalnızca sanal klavyeyi kullan"
+          >
+            Sanal Klavye Kilidi: Kapalı
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="settingsBtn"
+            data-i18n="btnSettings"
+            data-i18n-title="btnSettingsTitle"
+            title="Dil, sanal klavye düzeni ve yasal belgeler"
+          >
+            [ AYARLAR ]
+          </button>
+          <button
+            type="button"
+            class="btn btn-icon-subtle"
+            id="decoyTriggerBtn"
+            data-i18n-title="btnDecoyTitle"
+            title="Hesap Makinesi"
+            aria-label="Hızlı Görünüm"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="4" y="2" width="16" height="20" rx="2" />
+              <line x1="8" y1="6" x2="16" y2="6" />
+              <line x1="8" y1="11" x2="8.01" y2="11" />
+              <line x1="12" y1="11" x2="12.01" y2="11" />
+              <line x1="16" y1="11" x2="16.01" y2="11" />
+              <line x1="8" y1="15" x2="8.01" y2="15" />
+              <line x1="12" y1="15" x2="12.01" y2="15" />
+              <line x1="16" y1="15" x2="16.01" y2="15" />
+              <line x1="8" y1="19" x2="8.01" y2="19" />
+              <line x1="12" y1="19" x2="16" y2="19" />
+            </svg>
+          </button>
+          <button type="button" class="btn btn-secondary hidden" id="pwaInstallBtn" data-i18n="btnPwaInstall">
+            Uygulamayı Yükle
+          </button>
+          <button type="button" class="btn btn-danger" id="panicDestroyBtn" data-i18n="btnPanicDestroy">
+            Oturumu İmha Et
+          </button>
+        </div>
+      </header>
+
+      <div class="alert-wrapper" id="alertWrapper">
+        <div class="alert-banner hidden" id="globalAlert" role="alert" aria-live="assertive">
+          <span class="alert-text" id="globalAlertText"></span>
+          <button type="button" class="alert-close" id="globalAlertClose" aria-label="Bildirimi kapat">
+            ×
+          </button>
+        </div>
+      </div>
+
+      <!-- Sihirbaz (Wizard) Kurulum Ekranı -->
+      <main class="wizard-view" id="wizardView">
+        <section class="wizard-card" aria-labelledby="wizardHeading">
+          <div class="wizard-top-bar">
+            <div class="wizard-header">
+              <h1 id="wizardHeading" class="panel-title" data-i18n="wizardTitle">
+                PAIRWIRE&gt; P2P Bağlantı Sihirbazı
+              </h1>
+              <p class="panel-subtitle" data-i18n="wizardSubtitle">
+                Uygulama sunucusu olmadan WebRTC P2P bağlantı kurar. El sıkışma sinyalleri şifrelenip ikiye bölünerek
+                üçüncü taraf genel MQTT rölelerinden geçer; sohbet ve dosyalar doğrudan şifreli DataChannel üzerinden taşınır.
+              </p>
+            </div>
+          </div>
+
+          <div class="wizard-step" id="pinModePanel">
+            <fieldset class="mode-fieldset">
+              <legend class="field-label" data-i18n="sessionScopeLegend">Oturum Kapsamı (Önceden Müzakere)</legend>
+              <div class="mode-selector" role="radiogroup" aria-label="Oturum Kapsamı">
+                <label class="mode-option">
+                  <input type="radio" name="pinSessionMode" value="data-only" id="pinModeData" checked />
+                  <span class="mode-option-body">
+                    <span class="mode-option-title" data-i18n="modeDataTitle">Sadece Metin / Dosya</span>
+                    <span class="mode-option-desc" data-i18n="modeDataDesc">Kamera ve mikrofon izni istemez</span>
+                  </span>
+                </label>
+                <label class="mode-option">
+                  <input type="radio" name="pinSessionMode" value="media" id="pinModeMedia" />
+                  <span class="mode-option-body">
+                    <span class="mode-option-title" data-i18n="modeMediaTitle">Görüntülü Görüşme Dahil</span>
+                    <span class="mode-option-desc" data-i18n="modeMediaDesc">Sohbet açıldığında kamera ve mikrofonu başlatır</span>
+                  </span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="flow-grid">
+              <!-- Oda Kur -->
+              <section class="flow-step" aria-labelledby="pinHostTitle">
+                <div class="step-header">
+                  <span class="step-index">01</span>
+                  <h2 id="pinHostTitle" class="step-title" data-i18n="hostTitle">Oda Kur</h2>
+                </div>
+                <p class="step-desc" data-i18n="hostDesc">
+                  Otomatik üretilen 4 haneli Oda Kodu ile belirlediğiniz parolayı karşı tarafa iletin.
+                </p>
+
+                <div class="room-code-field">
+                  <span class="field-label" data-i18n="hostRoomCodeLabel">Oda Kodu (Otomatik Üretilen)</span>
+                  <div class="room-code-row">
+                    <output
+                      id="hostRoomCodeDisplay"
+                      class="room-code-value"
+                      aria-live="polite"
+                    >----</output>
+                    <button type="button" class="btn btn-secondary btn-touch" id="copyRoomCodeBtn" data-i18n="btnCopy">
+                      Kopyala
+                    </button>
+                  </div>
+                </div>
+
+                <form id="pinHostForm" class="pin-form">
+                  <label for="pinHostInput" class="field-label" data-i18n="pinLabel">Parola / PIN Kodu</label>
+                  <input
+                    type="text"
+                    id="pinHostInput"
+                    class="text-input sk-protected-input"
+                    data-i18n-placeholder="pinPlaceholder"
+                    placeholder="Ortak parolayı yazın veya sanal klavyeyi açın..."
+                    autocomplete="off"
+                  />
+                  <div class="pin-utility-actions">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-touch"
+                      id="generateHostPinBtn"
+                      data-i18n="btnGenerateRandomPin"
+                      data-i18n-title="btnGenerateRandomPinTitle"
+                      title="Güçlü rastgele parola üret ve otomatik panoya kopyala"
+                    >
+                      [ RASTGELE PAROLA ]
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-touch"
+                      id="copyHostPinBtn"
+                      data-i18n="btnCopyPin"
+                      data-i18n-title="btnCopyPinTitle"
+                      title="Mevcut parolayı panoya kopyala"
+                    >
+                      [ PAROLAYI KOPYALA ]
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-touch"
+                      id="shareHostInviteBtn"
+                      data-i18n="btnShareInvite"
+                      data-i18n-title="btnShareInviteTitle"
+                      title="Oda Kodu ve Parolayı istediğiniz uygulamadan paylaşın veya kopyalayın"
+                    >
+                      [ PAYLAŞ / GÖNDER ]
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-touch"
+                      id="hostKeyboardBtn"
+                      data-keyboard-toggle="true"
+                      aria-pressed="false"
+                      data-i18n="btnOpenKeyboard"
+                      title="Güvenli Sanal Klavyeyi Aç/Kapat"
+                    >
+                      [ KLAVYE ]
+                    </button>
+                  </div>
+                  <p class="pin-utility-hint" id="pinAutoCopyHint" data-i18n="pinAutoCopyHintDefault">
+                    Otomatik üretilen güçlü parola hazır; yenilemek veya panoya kopyalamak için [ RASTGELE PAROLA ]'ya dokunun.
+                  </p>
+                  <div class="step-actions">
+                    <button type="submit" class="btn btn-primary btn-touch" id="pinHostStartBtn" data-i18n="btnHostStart">
+                      Odayı Başlat
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-touch hidden" id="pinHostCancelBtn" data-i18n="btnCancel">
+                      İptal Et
+                    </button>
+                  </div>
+                </form>
+
+                <div class="pin-waiting-box hidden" id="pinWaitingBox" aria-live="polite">
+                  <span class="spinner" aria-hidden="true"></span>
+                  <div class="pin-waiting-text">
+                    <span id="pinHostStatusText" class="terminal-cursor" data-i18n="hostWaitingDefault">PAIRWIRE&gt; Karşı taraf bekleniyor...</span>
+                    <span class="pin-countdown tabular-nums" id="pinCountdownText">03:00</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Odaya Katıl -->
+              <section class="flow-step" aria-labelledby="pinJoinTitle">
+                <div class="step-header">
+                  <span class="step-index">02</span>
+                  <h2 id="pinJoinTitle" class="step-title" data-i18n="joinTitle">Odaya Katıl</h2>
+                </div>
+                <p class="step-desc" data-i18n="joinDesc">
+                  Oda sahibinin paylaştığı 4 haneli Oda Kodunu ve ortak parolayı girerek doğrudan bağlanın.
+                </p>
+
+                <form id="pinJoinForm" class="pin-form">
+                  <label for="joinRoomCodeInput" class="field-label" data-i18n="joinRoomCodeLabel">Oda Kodu (4 Karakter)</label>
+                  <input
+                    type="text"
+                    id="joinRoomCodeInput"
+                    class="text-input room-code-input sk-protected-input"
+                    data-i18n-placeholder="joinRoomCodePlaceholder"
+                    placeholder="Örn: K7M9"
+                    maxlength="4"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                  />
+
+                  <label for="pinJoinInput" class="field-label" data-i18n="pinLabel">Parola / PIN Kodu</label>
+                  <input
+                    type="text"
+                    id="pinJoinInput"
+                    class="text-input sk-protected-input"
+                    data-i18n-placeholder="joinPinPlaceholder"
+                    placeholder="Ortak parolayı yazın veya yapıştırın..."
+                    autocomplete="off"
+                  />
+
+                  <div class="pin-utility-actions">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-touch"
+                      id="pasteJoinPinBtn"
+                      data-i18n="btnPasteJoinPin"
+                      data-i18n-title="btnPasteJoinPinTitle"
+                      title="Panodaki parolayı veya Oda Kodu + Parola davetini yapıştır"
+                    >
+                      [ PANODAN YAPIŞTIR ]
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-touch"
+                      id="joinKeyboardBtn"
+                      data-keyboard-toggle="true"
+                      aria-pressed="false"
+                      data-i18n="btnOpenKeyboard"
+                      title="Güvenli Sanal Klavyeyi Aç/Kapat"
+                    >
+                      [ KLAVYE ]
+                    </button>
+                  </div>
+
+                  <div class="pin-paste-fallback hidden" id="joinPasteFallbackRow">
+                    <label for="joinPasteFallbackInput" class="field-label" data-i18n="joinPasteFallbackLabel">
+                      Tarayıcı pano okumayı kısıtladı — aşağıya sağ tıklayıp Yapıştır (veya Ctrl+V) yapın:
+                    </label>
+                    <input
+                      type="password"
+                      id="joinPasteFallbackInput"
+                      class="text-input"
+                      data-allow-native-paste="true"
+                      data-i18n-placeholder="joinPasteFallbackPlaceholder"
+                      placeholder="Buraya sağ tıkla -> Yapıştır / Ctrl+V..."
+                      autocomplete="off"
+                    />
+                  </div>
+
+                  <div class="step-actions">
+                    <button type="submit" class="btn btn-primary btn-touch" id="pinJoinStartBtn" data-i18n="btnJoinStart">
+                      Sohbete Bağlan
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-touch hidden" id="pinJoinCancelBtn" data-i18n="btnCancel">
+                      İptal Et
+                    </button>
+                    <span class="ice-status-text terminal-cursor" id="pinJoinStatusText"></span>
+                  </div>
+                </form>
+              </section>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Tam Ekran İletişim Çalışma Alanı (Bağlantı Kurulduğunda Açılır) -->
+      <main class="comm-view hidden" id="commView" aria-label="Tam Ekran P2P İletişim Alanı">
+        <canvas
+          id="forensicWatermarkCanvas"
+          class="forensic-watermark-canvas"
+          aria-hidden="true"
+        ></canvas>
+        <div class="access-granted-banner hidden" id="accessGrantedBanner" role="status" aria-live="polite" data-i18n="accessGrantedBanner">
+          PAIRWIRE&gt; ACCESS GRANTED // WEBRTC P2P DATACHANNEL ACTIVE
+        </div>
+        <div
+          class="intrusion-alert-banner hidden"
+          id="intrusionAlertBanner"
+          role="alertdialog"
+          aria-live="assertive"
+          aria-labelledby="intrusionAlertTitle"
+        >
+          <div class="intrusion-alert-content">
+            <strong id="intrusionAlertTitle" class="intrusion-alert-title" data-i18n="intrusionTitle">
+              [ ! GİZLİLİK İHLALİ GİRİŞİMİ TESPİT EDİLDİ ! ]
+            </strong>
+            <p class="intrusion-alert-desc" id="intrusionAlertText" data-i18n="intrusionDescDefault">
+              Üçüncü bir kişi odaya erişmeye çalıştı. Erişim engellendi ve ECDH oturum anahtarı daha kısa aralıklarla yenilenmeye başlandı.
+            </p>
+          </div>
+          <div class="intrusion-alert-actions">
+            <button type="button" class="btn btn-danger btn-touch" id="intrusionEndChatBtn" data-i18n="intrusionBtnEnd">
+              [ SOHBETİ BİTİR VE İMHA ET ]
+            </button>
+            <button type="button" class="btn btn-secondary btn-touch" id="intrusionDismissBtn" data-i18n="intrusionBtnDismiss">
+              [ BİLDİRİMİ KAPAT ]
+            </button>
+          </div>
+        </div>
+        <div class="comm-layout">
+          <div class="comm-primary">
+            <!-- Video & Ekran Paylaşımı -->
+            <section class="workspace-section video-section hidden" id="videoSection" aria-labelledby="videoHeading">
+              <div class="section-header">
+                <h2 id="videoHeading" class="section-title" data-i18n="videoHeading">Şifreli Görüntülü Görüşme</h2>
+                <div class="video-header-badges">
+                  <span class="section-meta" id="mediaE2eeBadge" data-i18n="mediaE2eeDtlsFallback">Medya E2EE: DTLS-SRTP</span>
+                  <span class="section-meta" id="mediaStatusLabel">Hazır</span>
+                </div>
+              </div>
+
+              <div class="video-stage" id="videoStage">
+                <div class="remote-video-wrap">
+                  <video id="remoteVideo" class="remote-video" autoplay playsinline></video>
+                  <div class="video-empty-overlay" id="remoteVideoPlaceholder" data-i18n="videoEmptyOverlay">
+                    Karşı tarafın görüntü akışı bekleniyor
+                  </div>
+                  <div class="video-scrim-label" data-i18n="videoLabelPeer">Karşı Taraf</div>
+                </div>
+
+                <!-- Sürüklenebilir & Kapatılabilir Yerel PiP Katmanı -->
+                <div class="local-pip-wrap" id="localPipWrap">
+                  <video id="localVideo" class="local-video" autoplay muted playsinline></video>
+                  <div class="pip-header-controls">
+                    <span class="video-scrim-label" data-i18n="videoLabelSelf">Siz</span>
+                    <button
+                      type="button"
+                      class="pip-toggle-btn"
+                      id="hidePipBtn"
+                      title="Yerel önizlemeyi küçült"
+                      aria-label="Yerel önizlemeyi gizle"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="pip-restore-btn hidden"
+                  id="showPipBtn"
+                >
+                  Yerel Kamerayı Göster
+                </button>
+              </div>
+
+              <!-- Yüzen / Dokunmatik Uyumlu Kontrol Çubuğu -->
+              <div class="media-controls" id="mediaControlsBar" role="toolbar" aria-label="Görüşme Kontrolleri">
+                <button type="button" class="btn btn-secondary btn-touch" id="toggleMicBtn">
+                  Mikrofonu Kapat
+                </button>
+                <button type="button" class="btn btn-secondary btn-touch" id="toggleCamBtn">
+                  Kamerayı Kapat
+                </button>
+                <button type="button" class="btn btn-secondary btn-touch" id="switchCameraBtn">
+                  Kamera Çevir
+                </button>
+                <button type="button" class="btn btn-secondary btn-touch" id="toggleScreenShareBtn">
+                  Ekran Paylaş
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-touch"
+                  id="lowDataModeBtn"
+                  aria-pressed="false"
+                  title="Zayıf bağlantılarda veya cihaz ısındığında yalnızca video bit hızını düşürür (ses ve şifreli mesajlar korunur)"
+                >
+                  [ LOW_DATA_MODE: OFF ]
+                </button>
+              </div>
+
+              <div class="voice-scrambler-bar" id="voiceScramblerBar" role="group" aria-label="Gerçek Zamanlı Ses Maskeleme Profilleri">
+                <span class="voice-scrambler-label">C:\AUDIO\SCRAMBLER&gt;</span>
+                <button type="button" class="btn btn-secondary voice-profile-btn is-cmd-lock-active" data-voice-profile="NORMAL" aria-pressed="true">
+                  [ NORMAL ]
+                </button>
+                <button type="button" class="btn btn-secondary voice-profile-btn" data-voice-profile="DEEP_ANON" aria-pressed="false">
+                  [ DEEP_ANON ]
+                </button>
+                <button type="button" class="btn btn-secondary voice-profile-btn" data-voice-profile="HIGH_PITCH" aria-pressed="false">
+                  [ HIGH_PITCH ]
+                </button>
+                <button type="button" class="btn btn-secondary voice-profile-btn" data-voice-profile="ROBOTIC_MOD" aria-pressed="false">
+                  [ ROBOTIC_MOD ]
+                </button>
+              </div>
+
+              <!-- Sanal Ekran Fallback: Canlı Sunum & Çizim Tahtası -->
+              <div class="virtual-board-panel hidden" id="virtualBoardPanel" aria-label="Canlı Sunum ve Çizim Tahtası">
+                <div class="virtual-board-header">
+                  <div class="virtual-board-title-group">
+                    <h3 class="virtual-board-title">Canlı Sunum &amp; Çizim Tahtası (Sanal Ekran)</h3>
+                    <span class="virtual-board-sub">
+                      Çizim yapın, görsel yükleyin veya canlı not yazın; karşı taraf ekran paylaşımı olarak görür.
+                    </span>
+                  </div>
+                  <button type="button" class="btn btn-danger btn-touch" id="stopVirtualBoardBtn">
+                    Sunumu Kapat
+                  </button>
+                </div>
+
+                <div class="virtual-board-toolbar">
+                  <div class="color-swatches" role="group" aria-label="Çizim Rengi">
+                    <button type="button" class="swatch-btn active" data-color="#f8fafc" aria-label="Beyaz kalem"></button>
+                    <button type="button" class="swatch-btn" data-color="#10b981" aria-label="Yeşil kalem"></button>
+                    <button type="button" class="swatch-btn" data-color="#3b82f6" aria-label="Mavi kalem"></button>
+                    <button type="button" class="swatch-btn" data-color="#f59e0b" aria-label="Turuncu kalem"></button>
+                    <button type="button" class="swatch-btn" data-color="#ef4444" aria-label="Kırmızı kalem"></button>
+                  </div>
+
+                  <label class="btn btn-secondary btn-touch virtual-upload-label">
+                    Görsel Yansıt
+                    <input type="file" id="virtualImageInput" class="visually-hidden" accept="image/*" />
+                  </label>
+
+                  <button type="button" class="btn btn-secondary btn-touch" id="clearVirtualImageBtn">
+                    Görseli Kaldır
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-touch" id="clearVirtualStrokesBtn">
+                    Çizimi Temizle
+                  </button>
+                </div>
+
+                <div class="virtual-note-row">
+                  <label for="virtualNoteInput" class="visually-hidden">Sanal ekran canlı metni</label>
+                  <input
+                    type="text"
+                    id="virtualNoteInput"
+                    class="text-input"
+                    placeholder="Sanal ekranda gösterilecek canlı not veya başlık yazın..."
+                    autocomplete="off"
+                  />
+                </div>
+
+                <div class="virtual-canvas-wrap">
+                  <canvas id="virtualBoardCanvas" width="1280" height="720"></canvas>
+                </div>
+              </div>
+            </section>
+
+            <!-- Maks. 100 MB P2P Dosya Transferi -->
+            <section class="workspace-section transfer-section" aria-labelledby="transferHeading">
+              <div class="section-header">
+                <h2 id="transferHeading" class="section-title" data-i18n="transferHeading">P2P Dosya Transferi</h2>
+                <span class="section-meta" data-i18n="transferMeta">Maks. 100 MB (104.857.600 B) · 16 KB Parçalı</span>
+              </div>
+
+              <div
+                class="file-dropzone transfer-dropzone"
+                id="fileTransferDropzone"
+                tabindex="0"
+                role="button"
+                aria-label="Gönderilecek dosyayı seçin veya sürükleyin"
+              >
+                <input type="file" id="fileTransferInput" class="visually-hidden" />
+                <span class="dropzone-label" id="fileTransferHint" data-i18n="transferDropHint">
+                  Dosya seçin veya bu alana sürükleyip bırakın (Maks. 100 MB)
+                </span>
+              </div>
+
+              <div class="transfer-list" id="transferList" aria-live="polite">
+                <div class="empty-state" id="transferEmptyState" data-i18n="transferEmpty">
+                  Henüz dosya transferi yok. Dosyaları buraya veya sohbet alanına sürükleyebilirsiniz.
+                </div>
+              </div>
+
+              <div
+                class="stego-decode-box hidden"
+                id="stegoDecodeBox"
+                role="region"
+                aria-live="polite"
+                aria-label="Çözümlenen LSB Steganografi İçeriği"
+              >
+                <div class="stego-panel-header">
+                  <span class="stego-panel-title" id="stegoDecodeTitle">
+                    [ DECODE_LSB ] // ÇÖZÜLEN GİZLİ VERİ
+                  </span>
+                  <button type="button" class="btn btn-secondary" id="stegoDecodeCloseBtn">
+                    [ TEMİZLE ]
+                  </button>
+                </div>
+                <pre class="stego-decode-text hidden" id="stegoDecodeText"></pre>
+                <div class="stego-decode-file-row hidden" id="stegoDecodeFileRow">
+                  <span class="stego-file-status" id="stegoDecodeFileMeta"></span>
+                  <a
+                    class="transfer-download-link"
+                    id="stegoDecodeDownloadLink"
+                    href="#"
+                    download
+                  >
+                    GİZLİ DOSYAYI İNDİR
+                  </a>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Sohbet Paneli (Dosya Sürükle-Bırak Destekli) -->
+          <aside class="workspace-section chat-section" id="chatDropTarget" aria-labelledby="chatHeading">
+            <div class="section-header">
+              <h2 id="chatHeading" class="section-title" data-i18n="chatHeading">Anlık Metin Kanalı</h2>
+              <div class="chat-header-controls">
+                <button
+                  type="button"
+                  class="btn btn-secondary hidden"
+                  id="stegoModeToggleBtn"
+                  aria-expanded="false"
+                  title="Görsel içine AES-256-GCM şifreli gizli metin veya dosya (maks. 256 KB) göm"
+                >
+                  [ STEGANOGRAPHY_MODE ]
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary hidden"
+                  id="enableMediaCallBtn"
+                  data-i18n="btnEnableCamera"
+                  title="Kamera ve mikrofonu açarak görüntülü görüşmeye geç"
+                >
+                  Kamerayı Aç
+                </button>
+                <button
+                  type="button"
+                  class="sas-badge hidden"
+                  id="sasVerifyBtn"
+                  title="Güvenlik Parmak İzi (SAS)"
+                  aria-expanded="false"
+                >
+                  <span id="sasBadgeText">🛡️ 🐺 ⚡ 🔮 [----]</span>
+                </button>
+                <label for="disappearingTimerSelect" class="visually-hidden">
+                  Kendini imha eden mesaj süresi
+                </label>
+                <select
+                  id="disappearingTimerSelect"
+                  class="timer-select"
+                  aria-label="Kendini imha eden mesaj süresi"
+                  disabled
+                >
+                  <option value="0" data-i18n="ttlOff">İmha: Kapalı</option>
+                  <option value="10000" data-i18n="ttl10s">10 sn</option>
+                  <option value="30000" data-i18n="ttl30s">30 sn</option>
+                  <option value="60000" data-i18n="ttl60s">1 dk</option>
+                </select>
+                <span class="section-meta" id="chatChannelStatus" data-i18n="chatStatusClosed">Kanal Kapalı</span>
+              </div>
+            </div>
+
+            <div class="sas-popover hidden" id="sasInfoPopover" role="region" aria-label="SAS Doğrulama Bilgisi">
+              <div class="sas-popover-emojis" id="sasPopoverEmojis">🛡️ 🐺 ⚡ 🔮 [----]</div>
+              <p class="sas-popover-text">
+                <span data-i18n="sasPopoverInfo">Bu 4 emoji karşı tarafla birebir aynıysa ECDH anahtar değişimi eşleşmiştir; güvenlik cihazınızın güvenliğine bağlıdır.</span>
+                <span class="sas-ratchet-meta" id="sasRatchetMeta">ECDH P-384 · Ratchet #0</span>
+              </p>
+              <div class="sas-safety-box">
+                <span class="field-label" data-i18n="sasSafetyLabel">Signal Güvenlik Numarası (60 Hane)</span>
+                <div class="sas-safety-row">
+                  <code class="sas-safety-code" id="sasSafetyNumberText">----- ----- ----- ----- ----- ----- ----- ----- ----- ----- ----- -----</code>
+                  <button type="button" class="btn btn-secondary" id="sasCopySafetyBtn" data-i18n="btnCopySafety">
+                    Numarayı Kopyala
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="chat-messages" id="chatMessages" role="log" aria-live="polite">
+              <div class="empty-state" id="chatEmptyState" data-i18n="chatEmptyState">
+                ECDH P-384 ve sabit 512 Byte dolgulu AES-256-GCM sohbet hazır. Dosya göndermek için sohbet alanına da dosya sürükleyebilirsiniz.
+              </div>
+            </div>
+
+            <div class="typing-indicator hidden" id="typingIndicator" aria-live="polite" data-i18n="typingIndicator">
+              Karşı taraf yazıyor...
+            </div>
+
+            <section class="stego-panel hidden" id="stegoComposerPanel" aria-label="PNG LSB Steganografi Modu">
+              <div class="stego-panel-header">
+                <span class="stego-panel-title">PAIRWIRE&gt; LSB_STEGO // PNG İÇİNE GİZLİ VERİ GÖM</span>
+                <button type="button" class="btn btn-secondary" id="stegoClosePanelBtn">[ KAPAT ]</button>
+              </div>
+              <div class="stego-field-row">
+                <label class="btn btn-secondary btn-touch stego-file-label">
+                  [ TAŞIYICI_GÖRSEL_SEÇ ]
+                  <input type="file" id="stegoCarrierInput" class="visually-hidden" accept="image/*" />
+                </label>
+                <span class="stego-file-status" id="stegoCarrierLabel">Taşıyıcı görsel seçilmedi</span>
+              </div>
+              <div class="stego-field-col">
+                <label for="stegoSecretTextInput" class="field-label">
+                  Gizli Metin (Veya aşağıdan maks. 256 KB dosya seçin)
+                </label>
+                <input
+                  type="text"
+                  id="stegoSecretTextInput"
+                  class="text-input sk-protected-input"
+                  placeholder="Taşıyıcı PNG içine şifrelenecek gizli mesajı yazın..."
+                  autocomplete="off"
+                />
+              </div>
+              <div class="stego-field-row">
+                <label class="btn btn-secondary btn-touch stego-file-label">
+                  [ GİZLİ_DOSYA_SEÇ (≤256 KB) ]
+                  <input type="file" id="stegoSecretFileInput" class="visually-hidden" />
+                </label>
+                <span class="stego-file-status" id="stegoSecretFileLabel">Gizli dosya seçilmedi</span>
+                <button type="button" class="btn btn-secondary hidden" id="stegoClearSecretFileBtn">
+                  Temizle
+                </button>
+              </div>
+              <div class="stego-actions-row">
+                <button type="button" class="btn btn-primary btn-touch" id="stegoSendBtn">
+                  [ PNG_OLUŞTUR_VE_GÖNDER ]
+                </button>
+              </div>
+            </section>
+
+            <form class="chat-composer" id="chatForm">
+              <label for="chatInput" class="visually-hidden">Mesajınızı yazın</label>
+              <input
+                type="text"
+                id="chatInput"
+                class="text-input sk-protected-input"
+                data-i18n-placeholder="chatInputDisabled"
+                placeholder="Kanal kapalı..."
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                class="btn btn-secondary btn-touch"
+                id="chatKeyboardBtn"
+                data-keyboard-toggle="true"
+                aria-pressed="false"
+                data-i18n="btnKeyboard"
+                title="Sanal Klavyeyi Aç/Kapat"
+              >
+                Klavye
+              </button>
+              <button type="submit" class="btn btn-primary btn-touch" id="chatSendBtn" data-i18n="btnSend">
+                Gönder
+              </button>
+              <button type="button" class="btn btn-danger btn-touch" id="endChatBtn" data-i18n="btnEndChat">
+                Sohbeti Bitir
+              </button>
+            </form>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <!-- Anlık Odak Kaybı Gizlilik Perdesi (Privacy Curtain) -->
+    <div
+      class="privacy-curtain hidden"
+      id="privacyCurtain"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="privacyCurtainTitle"
+    >
+      <div class="privacy-curtain-card">
+        <h2 id="privacyCurtainTitle" class="privacy-curtain-title" data-i18n="privacyCurtainTitle">Ekran Geçici Olarak Gizlendi</h2>
+        <p id="privacyCurtainReason" class="privacy-curtain-desc" data-i18n="privacyCurtainText">
+          Pencere odağı değiştiği için sohbet görünümü örtüldü.
+        </p>
+        <button type="button" class="btn btn-primary btn-touch" id="privacyResumeBtn" data-i18n="privacyResume">
+          Görünümü Aç
+        </button>
+      </div>
+    </div>
+
+    <!-- iOS Ana Ekrana Ekleme Rehberi -->
+    <div
+      class="ios-modal-backdrop hidden"
+      id="iosInstallModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="iosInstallTitle"
+    >
+      <div class="ios-modal-card">
+        <h2 id="iosInstallTitle" class="privacy-curtain-title">Ana Ekrana Ekle (iOS Safari)</h2>
+        <p class="privacy-curtain-desc">
+          1. Safari alt çubuğundaki <strong>Paylaş</strong> simgesine dokunun.<br />
+          2. Menüden <strong>Ana Ekrana Ekle</strong> seçeneğine dokunarak tam ekran (standalone) başlatın.
+        </p>
+        <button type="button" class="btn btn-secondary btn-touch" id="iosInstallCloseBtn">
+          Kapat
+        </button>
+      </div>
+    </div>
+
+    <!-- 3 Dakika Hareketsizlik Kilidi (Auto-Lock) -->
+    <div
+      class="autolock-backdrop hidden"
+      id="autoLockOverlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="autoLockTitle"
+    >
+      <form class="autolock-card" id="autoLockForm">
+        <h2 id="autoLockTitle" class="privacy-curtain-title" data-i18n="autoLockTitle">Hareketsizlik Kilidi</h2>
+        <p class="privacy-curtain-desc" data-i18n="autoLockDesc">
+          3 dakika boyunca etkileşim olmadığı için ekran kilitlendi. Devam etmek için oda parolanızı tekrar girin.
+        </p>
+        <label for="autoLockPasswordInput" class="visually-hidden" data-i18n="pinLabel">Parola / PIN Kodu</label>
+        <input
+          type="text"
+          id="autoLockPasswordInput"
+          class="text-input sk-protected-input"
+          data-i18n-placeholder="autoLockPlaceholder"
+          placeholder="Oda parolasını girin..."
+          autocomplete="off"
+        />
+        <div class="autolock-meta-row">
+          <span class="autolock-attempts" id="autoLockAttemptsText">Kalan deneme hakkı: 3 / 3</span>
+          <span class="autolock-error" id="autoLockErrorText" role="alert"></span>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary btn-touch"
+          id="autoLockKeyboardBtn"
+          data-keyboard-toggle="true"
+          aria-pressed="false"
+          data-i18n="btnOpenKeyboard"
+        >
+          [ KLAVYE ]
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn-touch hidden"
+          id="autoLockBiometricBtn"
+        >
+          [ BİYOMETRİK KİLİT AÇ (Parmak İzi / FaceID / Windows Hello) ]
+        </button>
+        <button type="submit" class="btn btn-primary btn-touch" id="autoLockSubmitBtn" data-i18n="autoLockSubmit">
+          Kilidi Aç
+        </button>
+      </form>
+    </div>
+
+    <!-- Windows CMD Donanım İzin Ön-Bilgilendirme Penceresi -->
+    <div
+      class="cmd-modal-backdrop hidden"
+      id="cmdPermissionModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cmdPermissionTitle"
+    >
+      <div class="cmd-modal-window">
+        <div class="cmd-window-bar">pairwire://hardware-permission — [DONANIM İZNİ]</div>
+        <div class="cmd-modal-body">
+          <h2 id="cmdPermissionTitle" class="cmd-modal-heading">PAIRWIRE&gt; DONANIM İZNİ TALEBİ</h2>
+          <p class="cmd-modal-desc" id="cmdPermissionMessage">
+            [SYSTEM_ALERT]: Donanım erişimi (Kamera/Mikrofon/Ekran) talep edilecek. Tarayıcı/sistem onay kutusunda izinleri onaylayın.
+          </p>
+          <p class="cmd-modal-scope" id="cmdPermissionScope">
+            KAPSAM: KAMERA VE MİKROFON ERİŞİMİ
+          </p>
+          <div class="cmd-modal-actions">
+            <button type="button" class="btn btn-primary btn-touch" id="cmdPermissionContinueBtn">
+              [ DEVAM ET ]
+            </button>
+            <button type="button" class="btn btn-secondary btn-touch" id="cmdPermissionCancelBtn">
+              [ İPTAL ]
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Çift Aşamalı Donanım Erişim Kilidi (Stream Quarantine Onay Penceresi) -->
+    <div
+      class="cmd-modal-backdrop hidden"
+      id="cmdHardwareGateModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cmdHardwareGateTitle"
+    >
+      <div class="cmd-modal-window cmd-gate-window">
+        <div class="cmd-window-bar">pairwire://hardware-gate</div>
+        <div class="cmd-modal-body">
+          <h2 id="cmdHardwareGateTitle" class="cmd-modal-heading">PAIRWIRE&gt; HARDWARE_GATE</h2>
+          <p class="cmd-modal-desc" id="cmdHardwareGateMessage">
+            [UYARI] Tarayıcı üzerinden KAMERA / MİKROFON erişim izni tespit edildi. Veri akışı şu an karantinada tutuluyor. Görüntü ve sesinizi P2P hattına aktarmak istediğinize emin misiniz?
+          </p>
+          <p class="cmd-modal-scope cmd-gate-status" id="cmdHardwareGateStatus">
+            KARANTİNA: İZLER PASİF (enabled=false) · RTCPeerConnection: BAĞLI DEĞİL
+          </p>
+          <div class="cmd-modal-actions">
+            <button type="button" class="btn btn-primary btn-touch" id="cmdHardwareGateApproveBtn">
+              [ EVET, AKTARIMI BAŞLAT ]
+            </button>
+            <button type="button" class="btn btn-danger btn-touch" id="cmdHardwareGateDenyBtn">
+              [ HAYIR, DONANIMI KES ]
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ayarlar Modalı (Dil, Sanal Klavye Düzeni, Yasal Belgeler) -->
+    <div
+      class="cmd-modal-backdrop hidden"
+      id="settingsModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settingsModalTitle"
+    >
+      <div class="cmd-modal-window pw-modal-wide">
+        <div class="cmd-window-bar" data-i18n="settingsTitle">C:\PAIRWIRE\AYARLAR.EXE</div>
+        <div class="cmd-modal-body">
+          <h2 id="settingsModalTitle" class="cmd-modal-heading" data-i18n="settingsTitle">
+            C:\PAIRWIRE\AYARLAR.EXE
+          </h2>
+
+          <div class="pw-settings-group">
+            <label for="settingsLangSelect" class="field-label" data-i18n="settingsLangLabel">
+              Arayüz Dili (7 Dil)
+            </label>
+            <select id="settingsLangSelect" class="pw-select-input"></select>
+          </div>
+
+          <div class="pw-settings-group">
+            <label for="settingsKbLayoutSelect" class="field-label" data-i18n="settingsKbLayoutLabel">
+              Sanal Klavye Düzeni
+            </label>
+            <select id="settingsKbLayoutSelect" class="pw-select-input">
+              <option value="qwerty" data-i18n="settingsKbQwertyOpt">Varsayılan: QWERTY</option>
+              <option value="shuffled" data-i18n="settingsKbShuffledOpt">Karıştırılmış (Anti-Keylogger)</option>
+            </select>
+            <label class="pw-settings-check">
+              <input type="checkbox" id="settingsParanoidCheck" />
+              <span data-i18n="settingsParanoidLabel">Her Tuştan Sonra Yer Değiştir</span>
+            </label>
+            <label class="pw-settings-check">
+              <input type="checkbox" id="settingsVirtualOnlyCheck" />
+              <span data-i18n="settingsVirtualOnlyLabel">Sanal Klavye Kilidi (Fiziksel Klavyeyi Engelle)</span>
+            </label>
+          </div>
+
+          <div class="pw-settings-group">
+            <span class="field-label" data-i18n="settingsLegalHeading">Yasal Belgeler &amp; Şeffaflık</span>
+            <div class="pw-settings-legal-links">
+              <button type="button" class="btn btn-secondary" data-legal-doc="guide" data-i18n="settingsBtnGuide">
+                Kullanma Kılavuzu
+              </button>
+              <button type="button" class="btn btn-secondary" data-legal-doc="terms" data-i18n="settingsBtnTerms">
+                Kullanım Şartları
+              </button>
+              <button type="button" class="btn btn-secondary" data-legal-doc="privacy" data-i18n="settingsBtnPrivacy">
+                Gizlilik Politikası
+              </button>
+              <button type="button" class="btn btn-secondary" data-legal-doc="risks" data-i18n="settingsBtnRisks">
+                Sınırlar ve Riskler
+              </button>
+            </div>
+          </div>
+
+          <div class="cmd-modal-actions">
+            <button type="button" class="btn btn-primary btn-touch" id="settingsCloseBtn" data-i18n="settingsBtnClose">
+              [ KAPAT ]
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- İlk Açılış Yasal Onay Modalı -->
+    <div
+      class="cmd-modal-backdrop hidden"
+      id="legalConsentModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="legalConsentTitle"
+    >
+      <div class="cmd-modal-window pw-modal-wide">
+        <div class="cmd-window-bar" data-i18n="legalTitle">C:\PAIRWIRE\YASAL_ONAY.EXE — İlk Açılış Onayı</div>
+        <div class="cmd-modal-body">
+          <h2 id="legalConsentTitle" class="cmd-modal-heading" data-i18n="legalTitle">
+            C:\PAIRWIRE\YASAL_ONAY.EXE — İlk Açılış Onayı
+          </h2>
+          <p class="cmd-modal-desc" data-i18n="legalIntro">
+            PairWire P2P uygulama sunucusu olmadan tarayıcınızda WebRTC P2P ile çalışır. El sıkışma sinyalleşmesi için üçüncü taraf genel MQTT röleleri kullanılır; sohbet ve dosyalar şifreli DataChannel üzerinden aktarılır. Devam etmeden önce belgeleri inceleyin.
+          </p>
+          <div class="legal-summary-list" id="legalSummaryList"></div>
+          <label class="pw-settings-check">
+            <input type="checkbox" id="legalConsentCheckbox" />
+            <span data-i18n="legalCheckboxLabel">
+              Kullanım Şartları, Gizlilik Politikası ve Sınırlar &amp; Riskler belgelerini okudum ve kabul ediyorum.
+            </span>
+          </label>
+          <div class="cmd-modal-actions">
+            <button type="button" class="btn btn-primary btn-touch" id="legalAcceptBtn" disabled data-i18n="legalBtnAccept">
+              [ KABUL ET VE DEVAM ET ]
+            </button>
+            <button type="button" class="btn btn-danger btn-touch" id="legalDeclineBtn" data-i18n="legalBtnDecline">
+              [ REDDET VE ÇIK ]
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Yasal Belge Tam Metin Görüntüleyici Modalı -->
+    <div
+      class="cmd-modal-backdrop hidden"
+      id="legalDocViewerModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="legalDocViewerTitle"
+    >
+      <div class="cmd-modal-window pw-modal-wide">
+        <div class="cmd-window-bar" id="legalDocViewerPath">docs/KULLANIM-SARTLARI.md</div>
+        <div class="cmd-modal-body">
+          <h2 id="legalDocViewerTitle" class="cmd-modal-heading">Yasal Belge</h2>
+          <div class="legal-doc-viewer-body" id="legalDocViewerBody"></div>
+          <div class="cmd-modal-actions">
+            <button type="button" class="btn btn-primary btn-touch" id="legalDocViewerCloseBtn" data-i18n="legalViewerClose">
+              [ KAPAT ]
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Yasal Onay Reddedildiğinde Gösterilen Çıkış Ekranı -->
+    <section
+      class="legal-declined-screen hidden"
+      id="legalDeclinedScreen"
+      aria-labelledby="legalDeclinedTitle"
+    >
+      <div class="legal-declined-card">
+        <h2 id="legalDeclinedTitle" class="cmd-modal-heading" data-i18n="legalDeclinedTitle">
+          C:\PAIRWIRE&gt; ERİŞİM REDDEDİLDİ
+        </h2>
+        <p class="cmd-modal-desc" data-i18n="legalDeclinedDesc">
+          Yasal koşullar kabul edilmeden PairWire P2P başlatılamaz. Sekmeyi kapatabilir veya kararınızı değiştirirseniz yeniden inceleyebilirsiniz.
+        </p>
+        <div class="cmd-modal-actions">
+          <button type="button" class="btn btn-primary btn-touch" id="legalReconsiderBtn" data-i18n="legalBtnReconsider">
+            [ KOŞULLARI YENİDEN İNCELE ]
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sahte Ekran / Panik Kamuflaj Modu (Bilimsel Hesap Makinesi) -->
+    <main class="decoy-calc-view hidden" id="decoyCalcView" aria-label="Bilimsel Hesap Makinesi">
+      <section class="calc-shell">
+        <header class="calc-topbar">
+          <span class="calc-title">Bilimsel Hesap Makinesi</span>
+          <div class="calc-status-row">
+            <span class="calc-mem-badge" id="calcMemBadge">M: 0</span>
+            <button type="button" class="calc-mode-btn" id="calcDegModeBtn" data-calc-action="toggle-deg">
+              DEG
+            </button>
+          </div>
+        </header>
+
+        <div class="calc-display">
+          <div class="calc-expr" id="calcExprDisplay"> </div>
+          <div class="calc-result" id="calcResultDisplay">0</div>
+        </div>
+
+        <div class="calc-keypad" role="group" aria-label="Bilimsel Hesap Makinesi Tuş Takımı">
+          <button type="button" class="calc-key is-fn" data-calc-action="mc">MC</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="mr">MR</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="mplus">M+</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="mminus">M-</button>
+          <button type="button" class="calc-key is-clear" data-calc-action="clear">AC</button>
+
+          <button type="button" class="calc-key is-fn" data-calc-action="fn" data-calc-val="sin">sin</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="fn" data-calc-val="cos">cos</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="fn" data-calc-val="tan">tan</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="fn" data-calc-val="log">log</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="fn" data-calc-val="ln">ln</button>
+
+          <button type="button" class="calc-key is-fn" data-calc-action="fn" data-calc-val="sqrt">√</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="sq">x²</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="inv">1/x</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="append" data-calc-val="pi">π</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="append" data-calc-val="e">e</button>
+
+          <button type="button" class="calc-key is-fn" data-calc-action="append" data-calc-val="(">(</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="append" data-calc-val=")">)</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="append" data-calc-val="^">xʸ</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="append" data-calc-val="%">%</button>
+          <button type="button" class="calc-key is-op" data-calc-action="append" data-calc-val="/">÷</button>
+
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="7">7</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="8">8</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="9">9</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="back">⌫</button>
+          <button type="button" class="calc-key is-op" data-calc-action="append" data-calc-val="*">×</button>
+
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="4">4</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="5">5</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="6">6</button>
+          <button type="button" class="calc-key is-fn" data-calc-action="neg">±</button>
+          <button type="button" class="calc-key is-op" data-calc-action="append" data-calc-val="-">−</button>
+
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="1">1</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="2">2</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="3">3</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="0">0</button>
+          <button type="button" class="calc-key is-op" data-calc-action="append" data-calc-val="+">+</button>
+
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val="00">00</button>
+          <button type="button" class="calc-key" data-calc-action="append" data-calc-val=".">.</button>
+          <button type="button" class="calc-key is-eq calc-span-3" data-calc-action="eval">=</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

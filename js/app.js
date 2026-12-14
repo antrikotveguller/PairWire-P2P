@@ -221,6 +221,8 @@ void hardwareGate.startPermissionWatchers();
 const mediaCall = new MediaCallFeature({
   hardwareGate,
   getPeerConnection: () => peerManager.getPeerConnection(),
+  getVideoSender: () => peerManager.getVideoSender(),
+  getAudioSender: () => peerManager.getAudioSender(),
   onRequestPermission: (scopeLabel) => ui.promptHardwarePermission(scopeLabel),
   onLocalStream: (stream, meta) => {
     ui.setLocalVideoStream(stream, meta);
@@ -233,12 +235,18 @@ const mediaCall = new MediaCallFeature({
   onPrepareVirtualScreen: () => {
     ui.showVideoSection(true);
     ui.setVirtualBoardVisible(true);
+    antiCapture.clearCurtain();
   },
   onScreenShareChange: (isSharing, isVirtual) => {
     if (isSharing) {
       ui.showVideoSection(true);
-    } else if (!mediaCall.localStream && !hasActiveRemoteMedia) {
-      ui.showVideoSection(false);
+      antiCapture.clearCurtain();
+    } else {
+      if (!mediaCall.localStream && !hasActiveRemoteMedia) {
+        ui.showVideoSection(false);
+      }
+      antiCapture.markFullscreenTransition();
+      antiCapture.resetInactivityTimer();
     }
     ui.setVirtualBoardVisible(Boolean(isSharing && isVirtual));
     syncMediaButtonStates();
@@ -428,6 +436,7 @@ const antiCapture = new AntiCaptureShield({
     if (decoyMode && decoyMode.isActive()) return false;
     if (document.querySelector('.pw-boot-overlay')) return false;
     if (hardwareGate?.isAcquiringMedia) return false;
+    if (mediaCall?.isScreenSharing) return false;
     if (ui.el.cmdPermissionModal && !ui.el.cmdPermissionModal.classList.contains('hidden')) {
       return false;
     }
@@ -442,7 +451,8 @@ const antiCapture = new AntiCaptureShield({
     }
     return true;
   },
-  isAutoLockEligible: () => !(decoyMode && decoyMode.isActive()) && peerConnectedOnce,
+  isAutoLockEligible: () =>
+    !(decoyMode && decoyMode.isActive()) && peerConnectedOnce && !mediaCall?.isScreenSharing,
   readAutoLockInput: () => antiKeylogger.readValue(ui.el.autoLockPasswordInput),
   clearAutoLockInput: () => antiKeylogger.clearField(ui.el.autoLockPasswordInput),
   isVirtualOnlyLocked: () => antiKeylogger.isVirtualOnlyLocked(),
@@ -646,6 +656,9 @@ ui.setOnVideoFullscreenChange(() => {
 ui.setOnLanguageChange(() => {
   secureKeyboard?.refreshTranslations();
   antiCapture?.refreshTranslations?.();
+});
+ui.setOnTurnConfigChange((turnConfig) => {
+  peerManager.setTurnServer(turnConfig);
 });
 
 function populateAutoRandomPassphrase() {
@@ -1554,7 +1567,12 @@ const handleScreenShareToggle = async () => {
   ui.hideAlert();
   try {
     const videoSender = peerManager.getVideoSender();
-    const result = await mediaCall.toggleScreenShare(videoSender, ui.el.virtualBoardCanvas);
+    const audioSender = peerManager.getAudioSender();
+    const result = await mediaCall.toggleScreenShare(
+      videoSender,
+      ui.el.virtualBoardCanvas,
+      audioSender
+    );
     if (result && result.hardwareCut) {
       ui.showAlert(HARDWARE_GATE_CUT_MESSAGE, 'info');
     } else if (result && result.active && result.virtual) {
@@ -1584,7 +1602,8 @@ if (ui.el.videoStageFullscreenBtn) {
 }
 ui.el.stopVirtualBoardBtn.addEventListener('click', async () => {
   const videoSender = peerManager.getVideoSender();
-  await mediaCall.stopScreenShare(videoSender);
+  const audioSender = peerManager.getAudioSender();
+  await mediaCall.stopScreenShare(videoSender, audioSender);
   syncMediaButtonStates();
 });
 

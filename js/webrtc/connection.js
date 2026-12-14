@@ -1,11 +1,93 @@
 import { MediaFrameCipher, zeroizeMediaBytes } from '../crypto/mediaFrameCipher.js';
 
-const STUN_ONLY_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+export const DEFAULT_ICE_SERVERS = Object.freeze([
+  Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
+  Object.freeze({ urls: 'stun:stun1.l.google.com:19302' }),
+]);
+
+const ICE_URI_PATTERN = /^(stuns?|turns?):[^\s]+$/i;
+
+export function normalizeIceServerEntry(entry) {
+  if (!entry) return null;
+
+  if (typeof entry === 'string') {
+    const urls = entry
+      .split(/[\n,]+/)
+      .map((item) => item.trim())
+      .filter((item) => ICE_URI_PATTERN.test(item));
+    if (urls.length === 0) return null;
+    return { urls: urls.length === 1 ? urls[0] : urls };
+  }
+
+  if (typeof entry !== 'object') return null;
+
+  const rawUrls = entry.urls ?? entry.url;
+  let urls = [];
+  if (Array.isArray(rawUrls)) {
+    urls = rawUrls
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter((item) => ICE_URI_PATTERN.test(item));
+  } else if (typeof rawUrls === 'string') {
+    urls = rawUrls
+      .split(/[\n,]+/)
+      .map((item) => item.trim())
+      .filter((item) => ICE_URI_PATTERN.test(item));
+  }
+
+  if (urls.length === 0) return null;
+
+  const normalized = {
+    urls: urls.length === 1 ? urls[0] : urls,
+  };
+
+  if (typeof entry.username === 'string' && entry.username.trim()) {
+    normalized.username = entry.username.trim();
+  }
+  if (typeof entry.credential === 'string' && entry.credential.length > 0) {
+    normalized.credential = entry.credential;
+  }
+  if (entry.credentialType === 'password' || entry.credentialType === 'oauth') {
+    normalized.credentialType = entry.credentialType;
+  }
+
+  return normalized;
+}
+
+export function normalizeIceServers(entries) {
+  if (!entries) return [];
+  const list = Array.isArray(entries) ? entries : [entries];
+  const result = [];
+  const seen = new Set();
+
+  for (const item of list) {
+    const normalized = normalizeIceServerEntry(item);
+    if (!normalized) continue;
+    const key = JSON.stringify(normalized);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(normalized);
+  }
+
+  return result;
+}
+
+export function buildIceConfiguration(customServers = [], { includeDefaultStun = true } = {}) {
+  const baseServers = includeDefaultStun
+    ? DEFAULT_ICE_SERVERS.map((server) => ({ urls: server.urls }))
+    : [];
+  const normalizedCustom = normalizeIceServers(customServers);
+  const merged = [];
+  const seen = new Set();
+
+  for (const server of [...baseServers, ...normalizedCustom]) {
+    const key = JSON.stringify(server);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(server);
+  }
+
+  return { iceServers: merged };
+}
 
 const ICE_GATHER_TIMEOUT_MS = 9000;
 const ICE_NO_CANDIDATE_TIMEOUT_MS = 4500;
@@ -13,7 +95,7 @@ const ICE_SRFLX_SETTLE_MS = 800;
 const ICE_HOST_SETTLE_MS = 1500;
 
 export class PeerConnectionManager {
-  constructor(callbacks = {}) {
+  constructor(callbacks = {}, options = {}) {
     this.callbacks = callbacks;
     this.pc = null;
     this.chatChannel = null;
@@ -25,6 +107,16 @@ export class PeerConnectionManager {
     this.remoteStream = null;
     this.answerApplied = false;
 
+    const initialServers =
+      options.iceServers ??
+      callbacks.iceServers ??
+      (typeof window !== 'undefined' ? window.__PAIRWIRE_ICE_SERVERS__ : null);
+    const initialTurn = options.turnServer ?? callbacks.turnServer ?? null;
+    this.customIceServers = normalizeIceServers([
+      ...(Array.isArray(initialServers) ? initialServers : initialServers ? [initialServers] : []),
+      ...(initialTurn ? [initialTurn] : []),
+    ]);
+
     this.mediaE2eeCapability = this.detectMediaE2eeCapability();
     this.mediaE2eeMode = 'dtls-srtp';
     this.mediaE2eePassthrough = false;
@@ -33,6 +125,42 @@ export class PeerConnectionManager {
     this.transformedSenders = new WeakSet();
     this.transformedReceivers = new WeakSet();
     this.inlineFrameCipher = null;
+  }
+
+  getIceServers() {
+    return buildIceConfiguration(this.customIceServers, { includeDefaultStun: true }).iceServers;
+  }
+
+  getRtcConfiguration() {
+    return buildIceConfiguration(this.customIceServers, { includeDefaultStun: true });
+  }
+
+  hasTurnServer() {
+    return this.customIceServers.some((server) => {
+      const list = Array.isArray(server.urls) ? server.urls : [server.urls];
+      return list.some((uri) => /^turns?:/i.test(String(uri || '')));
+    });
+  }
+
+  setIceServers(iceServers = []) {
+    this.customIceServers = normalizeIceServers(iceServers);
+    const rtcConfig = this.getRtcConfiguration();
+    if (this._isConnectionAlive(this.pc) && typeof this.pc.setConfiguration === 'function') {
+      try {
+        this.pc.setConfiguration(rtcConfig);
+      } catch {
+        // Tarayıcı aktif oturumda setConfiguration desteklemiyorsa sonraki bağlantıda uygulanır
+      }
+    }
+    return rtcConfig;
+  }
+
+  setTurnServer(turnConfig = null) {
+    if (!turnConfig) {
+      return this.setIceServers([]);
+    }
+    const normalized = normalizeIceServerEntry(turnConfig);
+    return this.setIceServers(normalized ? [normalized] : []);
   }
 
   detectMediaE2eeCapability() {
@@ -315,18 +443,19 @@ export class PeerConnectionManager {
   _initPeerConnection() {
     this.close({ preserveMediaKey: true });
 
+    const rtcConfig = this.getRtcConfiguration();
     let pc;
     if (this.mediaE2eeCapability === 'insertable-streams') {
       try {
         pc = new RTCPeerConnection({
-          ...STUN_ONLY_CONFIG,
+          ...rtcConfig,
           encodedInsertableStreams: true,
         });
       } catch {
-        pc = new RTCPeerConnection(STUN_ONLY_CONFIG);
+        pc = new RTCPeerConnection(rtcConfig);
       }
     } else {
-      pc = new RTCPeerConnection(STUN_ONLY_CONFIG);
+      pc = new RTCPeerConnection(rtcConfig);
     }
 
     this.pc = pc;
@@ -375,9 +504,15 @@ export class PeerConnectionManager {
         this._applyReceiverTransform(event.receiver, incomingTrack.kind === 'audio' ? 'audio' : 'video');
       }
 
+      for (const oldTrack of this.remoteStream.getTracks()) {
+        if (oldTrack !== incomingTrack && oldTrack.kind === incomingTrack.kind && oldTrack.readyState === 'ended') {
+          this.remoteStream.removeTrack(oldTrack);
+        }
+      }
+
       const sameKindTracks = this.remoteStream
         .getTracks()
-        .filter((t) => t.kind === incomingTrack.kind && t !== incomingTrack);
+        .filter((t) => t.kind === incomingTrack.kind && t !== incomingTrack && t.readyState !== 'ended');
 
       if (sameKindTracks.length >= 1) {
         try {
@@ -469,6 +604,7 @@ export class PeerConnectionManager {
 
       let candidateCount = 0;
       let hasSrflxOrRelay = false;
+      let hasRelayCandidate = false;
       let settled = false;
       let timer = null;
       let settleTimer = null;
@@ -559,16 +695,19 @@ export class PeerConnectionManager {
           }
           const candStr = event.candidate.candidate || '';
           const candType = event.candidate.type || '';
-          if (
-            candType === 'srflx' ||
-            candType === 'relay' ||
-            candStr.includes(' typ srflx') ||
-            candStr.includes(' typ relay')
-          ) {
+          if (candType === 'relay' || candStr.includes(' typ relay')) {
+            hasRelayCandidate = true;
+            hasSrflxOrRelay = true;
+          } else if (candType === 'srflx' || candStr.includes(' typ srflx')) {
             hasSrflxOrRelay = true;
           }
           notifyProgress(pc.iceGatheringState);
-          scheduleSettle(hasSrflxOrRelay ? ICE_SRFLX_SETTLE_MS : ICE_HOST_SETTLE_MS);
+          const settleDelayMs = hasRelayCandidate
+            ? ICE_SRFLX_SETTLE_MS
+            : hasSrflxOrRelay && !this.hasTurnServer()
+              ? ICE_SRFLX_SETTLE_MS
+              : ICE_HOST_SETTLE_MS;
+          scheduleSettle(settleDelayMs);
         } else if (pc.iceGatheringState === 'complete') {
           finish();
         }

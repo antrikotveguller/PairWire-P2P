@@ -15,6 +15,10 @@ export class MediaCallFeature {
     this.isScreenSharing = false;
     this.isVirtualScreen = false;
     this.facingMode = 'user';
+    this.preFlightApproved = false;
+    this._screenAudioMixContext = null;
+    this._screenAudioMixTrack = null;
+    this._screenAudioAttached = false;
   }
 
   getVoiceProfile() {
@@ -44,10 +48,47 @@ export class MediaCallFeature {
       : null;
   }
 
+  _resolveVideoSender(videoSender = null) {
+    if (videoSender) return videoSender;
+    return typeof this.callbacks.getVideoSender === 'function'
+      ? this.callbacks.getVideoSender()
+      : null;
+  }
+
+  _resolveAudioSender(audioSender = null) {
+    if (audioSender) return audioSender;
+    return typeof this.callbacks.getAudioSender === 'function'
+      ? this.callbacks.getAudioSender()
+      : null;
+  }
+
+  _shouldForceGatePrompt() {
+    if (!this.hardwareGate) return false;
+    if (this.hardwareGate.hasUnexpectedPermissionGrant?.()) {
+      return true;
+    }
+    if (this.hardwareGate.isSessionConfirmed?.()) {
+      return false;
+    }
+    return !this.preFlightApproved;
+  }
+
   async _ensurePreFlightPermission(scopeLabel) {
+    const hasUnexpectedGrant = Boolean(this.hardwareGate?.hasUnexpectedPermissionGrant?.());
+    const gateConfirmed = !this.hardwareGate || Boolean(this.hardwareGate.isSessionConfirmed?.());
+    if (this.preFlightApproved && !hasUnexpectedGrant && gateConfirmed) {
+      return true;
+    }
+
     if (typeof this.callbacks.onRequestPermission === 'function') {
-      const approved = await this.callbacks.onRequestPermission(scopeLabel);
-      return Boolean(approved);
+      const approved = Boolean(await this.callbacks.onRequestPermission(scopeLabel));
+      if (!approved) {
+        this.preFlightApproved = false;
+        return false;
+      }
+      this.preFlightApproved = true;
+      this.hardwareGate?.confirmSessionFromPreFlight?.();
+      return true;
     }
     return true;
   }
@@ -106,10 +147,11 @@ export class MediaCallFeature {
     if (this.hardwareGate) {
       const gateResult = await this.hardwareGate.quarantineAndConfirm(stream, {
         scopeLabel: 'KAMERA / MİKROFON',
-        forcePrompt: true,
+        forcePrompt: this._shouldForceGatePrompt(),
       });
 
       if (!gateResult.approved) {
+        this.preFlightApproved = false;
         const cutError = new Error(
           gateResult.aborted
             ? 'Donanım erişim onayı oturum sıfırlandığı için iptal edildi.'
@@ -207,7 +249,7 @@ export class MediaCallFeature {
     if (this.hardwareGate) {
       const gateResult = await this.hardwareGate.quarantineAndConfirm(newStream, {
         scopeLabel: 'KAMERA',
-        forcePrompt: !this.hardwareGate.isSessionConfirmed(),
+        forcePrompt: this._shouldForceGatePrompt(),
       });
       if (!gateResult.approved) {
         const cutError = new Error(
@@ -263,50 +305,57 @@ export class MediaCallFeature {
   }
 
   async _acquireNativeDisplayStream() {
+    if (!this._hasDisplayMediaSupport()) {
+      return { status: 'unsupported', stream: null };
+    }
+
     const constraintVariants = [
+      { video: { cursor: 'always' }, audio: true },
       { video: { cursor: 'always' }, audio: false },
       { video: true, audio: false },
     ];
-    const startedAt = performance.now();
 
     for (let i = 0; i < constraintVariants.length; i += 1) {
       const constraints = constraintVariants[i];
       try {
+        let stream = null;
         if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
-          return {
-            status: 'ok',
-            stream: await navigator.mediaDevices.getDisplayMedia(constraints),
-          };
+          stream = await navigator.mediaDevices.getDisplayMedia(constraints);
+        } else if (typeof navigator.getDisplayMedia === 'function') {
+          stream = await navigator.getDisplayMedia(constraints);
+        } else {
+          return { status: 'unsupported', stream: null };
         }
 
-        if (typeof navigator.getDisplayMedia === 'function') {
-          return {
-            status: 'ok',
-            stream: await navigator.getDisplayMedia(constraints),
-          };
+        const videoTrack =
+          stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks()[0] : null;
+        if (!videoTrack || videoTrack.readyState === 'ended') {
+          if (stream && typeof stream.getTracks === 'function') {
+            stream.getTracks().forEach((track) => {
+              try {
+                track.stop();
+              } catch {
+                // ignore stop errors
+              }
+            });
+          }
+          if (i < constraintVariants.length - 1) {
+            continue;
+          }
+          return { status: 'unsupported', stream: null };
         }
 
-        return { status: 'unsupported', stream: null };
+        return { status: 'ok', stream };
       } catch (error) {
-        const elapsedMs = performance.now() - startedAt;
         const errName = error?.name || '';
         const errMsg = error?.message || '';
 
-        const isConstraintMismatch =
-          i === 0 && (errName === 'OverconstrainedError' || errName === 'TypeError');
-        if (isConstraintMismatch) {
-          continue;
-        }
-
-        const isPolicyOrUnsupported =
-          errName === 'NotSupportedError' ||
-          errName === 'TypeError' ||
-          errName === 'NotFoundError' ||
+        const isExplicitPolicyBlock =
           errName === 'SecurityError' ||
-          /policy|disallowed|feature|iframe|support/i.test(errMsg) ||
-          (errName === 'NotAllowedError' && elapsedMs < 150);
+          (errName === 'NotAllowedError' &&
+            /policy|disallowed|permissions-policy|feature|iframe/i.test(errMsg));
 
-        if (isPolicyOrUnsupported) {
+        if (isExplicitPolicyBlock) {
           return { status: 'unsupported', stream: null };
         }
 
@@ -314,11 +363,106 @@ export class MediaCallFeature {
           return { status: 'canceled', stream: null };
         }
 
+        const hasFallbackVariant = i < constraintVariants.length - 1;
+        const canRetryWithoutAudioOrCursor =
+          errName === 'OverconstrainedError' ||
+          errName === 'TypeError' ||
+          errName === 'NotSupportedError' ||
+          errName === 'NotFoundError' ||
+          errName === 'NotReadableError' ||
+          errName === 'InvalidAccessError' ||
+          Boolean(constraints.audio);
+
+        if (hasFallbackVariant && canRetryWithoutAudioOrCursor) {
+          continue;
+        }
+
         return { status: 'unsupported', stream: null };
       }
     }
 
     return { status: 'unsupported', stream: null };
+  }
+
+  _teardownScreenAudioMix() {
+    if (this._screenAudioMixTrack) {
+      try {
+        this._screenAudioMixTrack.stop();
+      } catch {
+        // ignore stop error
+      }
+      this._screenAudioMixTrack = null;
+    }
+    if (this._screenAudioMixContext) {
+      const ctx = this._screenAudioMixContext;
+      this._screenAudioMixContext = null;
+      try {
+        if (ctx.state !== 'closed') {
+          void ctx.close().catch(() => {});
+        }
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  async _attachScreenAudioTrack(screenAudioTrack, audioSender) {
+    this._teardownScreenAudioMix();
+    if (!screenAudioTrack || !audioSender) return false;
+
+    screenAudioTrack.enabled = true;
+    const micTrack =
+      this.voiceScrambler.getProcessedTrack() ||
+      (this.localStream && typeof this.localStream.getAudioTracks === 'function'
+        ? this.localStream.getAudioTracks()[0] || null
+        : null);
+
+    let outboundTrack = screenAudioTrack;
+    const AudioCtx = typeof window !== 'undefined' ? window.AudioContext || window.webkitAudioContext : null;
+
+    if (micTrack && micTrack !== screenAudioTrack && micTrack.readyState !== 'ended' && AudioCtx && typeof MediaStream === 'function') {
+      let ctx = null;
+      try {
+        ctx = new AudioCtx({ latencyHint: 'interactive' });
+        if (ctx.state === 'suspended') {
+          try {
+            await ctx.resume();
+          } catch {
+            // resume failed
+          }
+        }
+        if (ctx.state !== 'suspended') {
+          const dest = ctx.createMediaStreamDestination();
+          const micSource = ctx.createMediaStreamSource(new MediaStream([micTrack]));
+          const sysSource = ctx.createMediaStreamSource(new MediaStream([screenAudioTrack]));
+          micSource.connect(dest);
+          sysSource.connect(dest);
+          const mixedTrack = dest.stream.getAudioTracks()[0] || null;
+          if (mixedTrack) {
+            this._screenAudioMixContext = ctx;
+            this._screenAudioMixTrack = mixedTrack;
+            outboundTrack = mixedTrack;
+          } else {
+            void ctx.close().catch(() => {});
+          }
+        } else {
+          void ctx.close().catch(() => {});
+        }
+      } catch {
+        if (ctx) {
+          void ctx.close().catch(() => {});
+        }
+      }
+    }
+
+    try {
+      await audioSender.replaceTrack(outboundTrack);
+      this._screenAudioAttached = true;
+      return true;
+    } catch {
+      this._teardownScreenAudioMix();
+      return false;
+    }
   }
 
   async startVirtualScreenShare(videoSender, canvasEl) {
@@ -384,6 +528,7 @@ export class MediaCallFeature {
     this.screenStream = virtualStream;
     this.isScreenSharing = true;
     this.isVirtualScreen = true;
+    this._screenAudioAttached = false;
 
     if (typeof this.callbacks.onLocalStream === 'function') {
       this.callbacks.onLocalStream(virtualStream, {
@@ -398,18 +543,21 @@ export class MediaCallFeature {
     return { active: true, virtual: true };
   }
 
-  async toggleScreenShare(videoSender, canvasEl = null) {
-    if (!videoSender) {
+  async toggleScreenShare(videoSender, canvasEl = null, audioSender = null) {
+    const resolvedVideoSender = this._resolveVideoSender(videoSender);
+    const resolvedAudioSender = this._resolveAudioSender(audioSender);
+
+    if (!resolvedVideoSender) {
       throw new Error('Ekran paylaşımı için oturumun görüntülü görüşme modunda başlatılmış olması gerekir.');
     }
 
     if (this.isScreenSharing) {
-      await this.stopScreenShare(videoSender);
+      await this.stopScreenShare(resolvedVideoSender, resolvedAudioSender);
       return { active: false, virtual: false };
     }
 
     if (!this._hasDisplayMediaSupport()) {
-      return this.startVirtualScreenShare(videoSender, canvasEl);
+      return this.startVirtualScreenShare(resolvedVideoSender, canvasEl);
     }
 
     const approved = await this._ensurePreFlightPermission('Ekran Paylaşımı');
@@ -430,16 +578,17 @@ export class MediaCallFeature {
     }
 
     if (nativeResult.status === 'unsupported' || !nativeResult.stream) {
-      return this.startVirtualScreenShare(videoSender, canvasEl);
+      return this.startVirtualScreenShare(resolvedVideoSender, canvasEl);
     }
 
     const screenStream = nativeResult.stream;
     if (this.hardwareGate) {
       const gateResult = await this.hardwareGate.quarantineAndConfirm(screenStream, {
         scopeLabel: 'EKRAN YAKALAMA',
-        forcePrompt: !this.hardwareGate.isSessionConfirmed(),
+        forcePrompt: this._shouldForceGatePrompt(),
       });
       if (!gateResult.approved) {
+        this.preFlightApproved = false;
         screenStream.getTracks().forEach((t) => t.stop());
         return {
           active: false,
@@ -450,10 +599,11 @@ export class MediaCallFeature {
       }
     }
 
-    const screenTrack = screenStream.getVideoTracks()[0];
+    const screenTrack =
+      typeof screenStream.getVideoTracks === 'function' ? screenStream.getVideoTracks()[0] : null;
     if (!screenTrack || screenTrack.readyState === 'ended') {
       screenStream.getTracks().forEach((t) => t.stop());
-      return this.startVirtualScreenShare(videoSender, canvasEl);
+      return this.startVirtualScreenShare(resolvedVideoSender, canvasEl);
     }
 
     screenTrack.enabled = true;
@@ -465,14 +615,23 @@ export class MediaCallFeature {
       // contentHint desteklenmiyorsa yoksay
     }
 
-    await videoSender.replaceTrack(screenTrack);
-    await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), videoSender);
+    await resolvedVideoSender.replaceTrack(screenTrack);
+    await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), resolvedVideoSender);
+
+    const screenAudioTrack =
+      typeof screenStream.getAudioTracks === 'function' ? screenStream.getAudioTracks()[0] || null : null;
+    if (screenAudioTrack && resolvedAudioSender) {
+      await this._attachScreenAudioTrack(screenAudioTrack, resolvedAudioSender);
+    } else {
+      this._screenAudioAttached = false;
+    }
+
     this.screenStream = screenStream;
     this.isScreenSharing = true;
     this.isVirtualScreen = false;
 
     screenTrack.onended = () => {
-      void this.stopScreenShare(videoSender);
+      void this.stopScreenShare(resolvedVideoSender, resolvedAudioSender);
     };
 
     if (typeof this.callbacks.onLocalStream === 'function') {
@@ -488,10 +647,16 @@ export class MediaCallFeature {
     return { active: true, virtual: false };
   }
 
-  async stopScreenShare(videoSender = null) {
+  async stopScreenShare(videoSender = null, audioSender = null) {
+    const resolvedVideoSender = this._resolveVideoSender(videoSender);
+    const resolvedAudioSender = this._resolveAudioSender(audioSender);
+
+    this._teardownScreenAudioMix();
+
     if (this.screenStream) {
       this.screenStream.getTracks().forEach((track) => {
         track.onended = null;
+        track.enabled = false;
         track.stop();
       });
       this.screenStream = null;
@@ -501,14 +666,32 @@ export class MediaCallFeature {
     this.isVirtualScreen = false;
 
     const cameraTrack = this.localStream ? this.localStream.getVideoTracks()[0] || null : null;
-    if (videoSender) {
+    if (cameraTrack) {
+      cameraTrack.enabled = !this.isCameraOff;
+    }
+    if (resolvedVideoSender) {
       try {
-        await videoSender.replaceTrack(cameraTrack);
-        await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), videoSender);
+        await resolvedVideoSender.replaceTrack(cameraTrack);
+        await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), resolvedVideoSender);
       } catch {
         // Gönderici kapanmış olabilir
       }
     }
+
+    const micAudioTrack = this.localStream ? this.localStream.getAudioTracks()[0] || null : null;
+    if (micAudioTrack) {
+      micAudioTrack.enabled = !this.isMuted;
+    }
+    this.voiceScrambler.setMuted(this.isMuted);
+    const restoredAudioTrack = this.voiceScrambler.getProcessedTrack() || micAudioTrack || null;
+    if (this._screenAudioAttached && resolvedAudioSender) {
+      try {
+        await resolvedAudioSender.replaceTrack(restoredAudioTrack);
+      } catch {
+        // Ses göndericisi kapanmış olabilir
+      }
+    }
+    this._screenAudioAttached = false;
 
     if (typeof this.callbacks.onLocalStream === 'function') {
       this.callbacks.onLocalStream(this.localStream, {
@@ -522,16 +705,22 @@ export class MediaCallFeature {
   }
 
   async stopLocalMedia(videoSender = null, audioSender = null) {
-    if (videoSender) {
+    const resolvedVideoSender = this._resolveVideoSender(videoSender);
+    const resolvedAudioSender = this._resolveAudioSender(audioSender);
+
+    this._teardownScreenAudioMix();
+    this._screenAudioAttached = false;
+
+    if (resolvedVideoSender) {
       try {
-        await videoSender.replaceTrack(null);
+        await resolvedVideoSender.replaceTrack(null);
       } catch {
         // Gönderici kapalı olabilir
       }
     }
-    if (audioSender) {
+    if (resolvedAudioSender) {
       try {
-        await audioSender.replaceTrack(null);
+        await resolvedAudioSender.replaceTrack(null);
       } catch {
         // Gönderici kapalı olabilir
       }
@@ -542,6 +731,7 @@ export class MediaCallFeature {
     if (this.screenStream) {
       this.screenStream.getTracks().forEach((track) => {
         track.onended = null;
+        track.enabled = false;
         track.stop();
       });
       this.screenStream = null;
@@ -568,12 +758,19 @@ export class MediaCallFeature {
   }
 
   stopAll(videoSender = null, audioSender = null) {
+    const resolvedVideoSender = this._resolveVideoSender(videoSender);
+    const resolvedAudioSender = this._resolveAudioSender(audioSender);
+
+    this._teardownScreenAudioMix();
+    this._screenAudioAttached = false;
+    this.preFlightApproved = false;
     this.voiceScrambler.destroy({ keepProfile: false });
     this.bandwidthManager.reset();
 
     if (this.screenStream) {
       this.screenStream.getTracks().forEach((track) => {
         track.onended = null;
+        track.enabled = false;
         track.stop();
       });
       this.screenStream = null;
@@ -586,16 +783,16 @@ export class MediaCallFeature {
       this.localStream = null;
     }
 
-    if (videoSender) {
+    if (resolvedVideoSender) {
       try {
-        void videoSender.replaceTrack(null).catch(() => {});
+        void resolvedVideoSender.replaceTrack(null).catch(() => {});
       } catch {
         // ignore sender cleanup
       }
     }
-    if (audioSender) {
+    if (resolvedAudioSender) {
       try {
-        void audioSender.replaceTrack(null).catch(() => {});
+        void resolvedAudioSender.replaceTrack(null).catch(() => {});
       } catch {
         // ignore sender cleanup
       }

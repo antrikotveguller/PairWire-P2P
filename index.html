@@ -28,6 +28,7 @@
     <meta property="og:type" content="website" />
     <link rel="manifest" href="./manifest.json" />
     <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/pwa-192x192.png" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="./css/main.css" />
     <link rel="stylesheet" href="./css/components.css" />
@@ -1057,6 +1058,53 @@
               <input type="checkbox" id="settingsVirtualOnlyCheck" />
               <span data-i18n="settingsVirtualOnlyLabel">Sanal Klavye Kilidi (Fiziksel Klavyeyi Engelle)</span>
             </label>
+          </div>
+
+          <div class="pw-settings-group">
+            <label for="settingsTurnUrlInput" class="field-label" data-i18n="settingsTurnHeading">
+              TURN Röle Sunucusu (İsteğe Bağlı · Katı NAT / 4G-5G)
+            </label>
+            <p class="pw-settings-hint" data-i18n="settingsTurnHint">
+              Varsayılan olarak ücretsiz Google STUN kullanılır. Katı kurumsal NAT veya mobil CGNAT arkasında bağlantı kurulamazsa yalnızca geçici bellekte (RAM) tutulacak kendi TURN sunucunuzu girebilirsiniz.
+            </p>
+            <input
+              type="text"
+              id="settingsTurnUrlInput"
+              class="text-input"
+              data-i18n-placeholder="settingsTurnUrlPlaceholder"
+              placeholder="turn:sunucu.ornek:3478?transport=tcp"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <div class="pw-settings-turn-grid">
+              <input
+                type="text"
+                id="settingsTurnUserInput"
+                class="text-input"
+                data-i18n-placeholder="settingsTurnUserPlaceholder"
+                placeholder="TURN Kullanıcı Adı (isteğe bağlı)"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <input
+                type="password"
+                id="settingsTurnPassInput"
+                class="text-input"
+                data-i18n-placeholder="settingsTurnPassPlaceholder"
+                placeholder="TURN Parola / Credential (isteğe bağlı)"
+                autocomplete="off"
+              />
+            </div>
+            <div>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                id="settingsTurnClearBtn"
+                data-i18n="settingsTurnClearBtn"
+              >
+                [ TURN TEMİZLE (STUN VARSAYILAN) ]
+              </button>
+            </div>
           </div>
 
           <div class="pw-settings-group">

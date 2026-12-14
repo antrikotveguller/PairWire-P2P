@@ -75,6 +75,8 @@ export class HardwareAccessGate {
     this.quarantinedStreams = new Set();
 
     this.sessionConfirmed = false;
+    this.preFlightConfirmed = false;
+    this.externalPermissionPending = false;
     this.tunnelReady = false;
     this.isAcquiringMedia = false;
     this.lastPermissionEventSource = '';
@@ -125,7 +127,15 @@ export class HardwareAccessGate {
 
             if (nextState === 'granted' && previousState !== 'granted') {
               this.lastPermissionEventSource = `Permissions API (${name}: ${previousState} -> granted)`;
-              this.sessionConfirmed = false;
+              const isExpectedLiveAcquisition =
+                this.isAcquiringMedia && this.preFlightConfirmed && !this.externalPermissionPending;
+              if (!isExpectedLiveAcquisition) {
+                this.sessionConfirmed = false;
+                if (!this.isAcquiringMedia) {
+                  this.externalPermissionPending = true;
+                  this.preFlightConfirmed = false;
+                }
+              }
               this.callbacks.onPermissionDetected({
                 kind: name,
                 state: nextState,
@@ -133,6 +143,8 @@ export class HardwareAccessGate {
               });
             } else if (nextState !== 'granted') {
               this.sessionConfirmed = false;
+              this.preFlightConfirmed = false;
+              this.externalPermissionPending = false;
             }
           };
         } catch {
@@ -149,10 +161,25 @@ export class HardwareAccessGate {
    */
   resetSessionGate() {
     this.sessionConfirmed = false;
+    this.preFlightConfirmed = false;
+    this.externalPermissionPending = false;
     this.tunnelReady = false;
     this.lastPermissionEventSource = '';
     this.abortPending();
     this.clearAllQuarantinedStreams();
+  }
+
+  hasUnexpectedPermissionGrant() {
+    return Boolean(this.externalPermissionPending);
+  }
+
+  confirmSessionFromPreFlight() {
+    if (this.externalPermissionPending) {
+      return false;
+    }
+    this.preFlightConfirmed = true;
+    this.sessionConfirmed = true;
+    return true;
   }
 
   setTunnelReady(ready) {
@@ -164,7 +191,7 @@ export class HardwareAccessGate {
   }
 
   isSessionConfirmed() {
-    return this.sessionConfirmed;
+    return this.sessionConfirmed && !this.externalPermissionPending;
   }
 
   setAcquiringMedia(active) {
@@ -206,12 +233,15 @@ export class HardwareAccessGate {
     if (approved) {
       restoreStreamTracks(stream);
       this.sessionConfirmed = true;
+      this.preFlightConfirmed = true;
+      this.externalPermissionPending = false;
       resolve({ approved: true, aborted: false, stream });
       return;
     }
 
     stopStreamTracks(stream);
     this.sessionConfirmed = false;
+    this.preFlightConfirmed = false;
     this.callbacks.onHardwareCut(HARDWARE_GATE_CUT_MESSAGE);
     resolve({ approved: false, aborted: false, stream: null });
   }
@@ -247,7 +277,7 @@ export class HardwareAccessGate {
     quarantineStreamTracks(stream);
     this.quarantinedStreams.add(stream);
 
-    if (!forcePrompt && this.sessionConfirmed) {
+    if (!forcePrompt && this.sessionConfirmed && !this.externalPermissionPending) {
       this.quarantinedStreams.delete(stream);
       restoreStreamTracks(stream);
       return { approved: true, aborted: false, stream };

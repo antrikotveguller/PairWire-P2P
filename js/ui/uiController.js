@@ -70,6 +70,10 @@ export class UIController {
       settingsKbLayoutSelect: document.getElementById('settingsKbLayoutSelect'),
       settingsParanoidCheck: document.getElementById('settingsParanoidCheck'),
       settingsVirtualOnlyCheck: document.getElementById('settingsVirtualOnlyCheck'),
+      settingsTurnUrlInput: document.getElementById('settingsTurnUrlInput'),
+      settingsTurnUserInput: document.getElementById('settingsTurnUserInput'),
+      settingsTurnPassInput: document.getElementById('settingsTurnPassInput'),
+      settingsTurnClearBtn: document.getElementById('settingsTurnClearBtn'),
       settingsCloseBtn: document.getElementById('settingsCloseBtn'),
       settingsLegalDocBtns: Array.from(document.querySelectorAll('[data-legal-doc]')),
       panicDestroyBtn: document.getElementById('panicDestroyBtn'),
@@ -230,6 +234,7 @@ export class UIController {
     this.isVirtualKeyboardLockedCallback = () => false;
     this.onVideoFullscreenChange = null;
     this.onLanguageChange = null;
+    this.onTurnConfigChange = null;
 
     this.boardState = {
       activeTimer: null,
@@ -304,6 +309,39 @@ export class UIController {
         });
       });
     }
+
+    const notifyTurnConfig = () => {
+      if (typeof this.onTurnConfigChange === 'function') {
+        this.onTurnConfigChange(this.getTurnConfig());
+      }
+    };
+    [this.el.settingsTurnUrlInput, this.el.settingsTurnUserInput, this.el.settingsTurnPassInput].forEach(
+      (inputEl) => {
+        if (!inputEl) return;
+        inputEl.addEventListener('input', notifyTurnConfig);
+        inputEl.addEventListener('change', notifyTurnConfig);
+      }
+    );
+    this.el.settingsTurnClearBtn?.addEventListener('click', () => {
+      if (this.el.settingsTurnUrlInput) this.el.settingsTurnUrlInput.value = '';
+      if (this.el.settingsTurnUserInput) this.el.settingsTurnUserInput.value = '';
+      if (this.el.settingsTurnPassInput) this.el.settingsTurnPassInput.value = '';
+      notifyTurnConfig();
+    });
+  }
+
+  getTurnConfig() {
+    const urls = (this.el.settingsTurnUrlInput?.value || '').trim();
+    if (!urls) return null;
+    return {
+      urls,
+      username: (this.el.settingsTurnUserInput?.value || '').trim(),
+      credential: this.el.settingsTurnPassInput?.value || '',
+    };
+  }
+
+  setOnTurnConfigChange(handler) {
+    this.onTurnConfigChange = typeof handler === 'function' ? handler : null;
   }
 
   setOnLanguageChange(handler) {

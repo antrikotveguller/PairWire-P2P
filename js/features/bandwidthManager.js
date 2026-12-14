@@ -62,6 +62,9 @@ export class BandwidthManager {
         }
 
         params.encodings.forEach((encoding) => {
+          if (encoding.active === false) {
+            encoding.active = true;
+          }
           encoding.maxBitrate = candidate.maxBitrate;
           if (typeof candidate.scaleResolutionDownBy === 'number') {
             encoding.scaleResolutionDownBy = candidate.scaleResolutionDownBy;

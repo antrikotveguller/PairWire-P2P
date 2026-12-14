@@ -158,15 +158,7 @@ export async function generateSessionEntropy() {
   return bytesToHex(new Uint8Array(digest));
 }
 
-/**
- * Oda Kodu + Kullanıcı Parolası + 10 Dakikalık UTC Zaman Penceresi bileşiminden
- * birleşik gizli anahtar ve kör MQTT topic adresini (p2p-secure-v2/<sha256_hash>/...) türetir.
- * @param {string} roomCode
- * @param {string} userPin
- * @param {number} [timeWindow]
- * @returns {Promise<{ compositeSecret: string, topicHash: string, offerTopic: string, answerTopic: string, timeWindow: number }>}
- */
-export async function deriveCompositeTopic(roomCode, userPin, timeWindow = getUtcTimeWindow(0)) {
+async function deriveTopicRootMaterial(roomCode, userPin, timeWindow) {
   ensureWebCryptoAvailable();
 
   const normalizedRoom = typeof roomCode === 'string' ? roomCode.trim().toUpperCase() : '';
@@ -179,57 +171,111 @@ export async function deriveCompositeTopic(roomCode, userPin, timeWindow = getUt
     throw new Error('Lütfen geçerli bir parola veya PIN girin.');
   }
 
-  const compositeSecret = `${normalizedRoom}:${normalizedPin}:${timeWindow}`;
-  const digest = await window.crypto.subtle.digest(
-    'SHA-256',
-    textEncoder.encode(compositeSecret)
-  );
-  const topicHash = bytesToHex(new Uint8Array(digest));
+  const secretBytes = textEncoder.encode(`${normalizedRoom}:${normalizedPin}`);
+  const saltBytes = textEncoder.encode(`PairWire-Topic-KDF-v4:${normalizedRoom}:${timeWindow}`);
 
-  return {
-    compositeSecret,
-    topicHash,
-    offerTopic: `p2p-secure-v2/${topicHash}/offer`,
-    answerTopic: `p2p-secure-v2/${topicHash}/answer`,
-    timeWindow,
-  };
+  const baseKey = await window.crypto.subtle.importKey('raw', secretBytes, 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const rootBits = new Uint8Array(
+    await window.crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: saltBytes,
+        iterations: PBKDF2_ITERATIONS,
+        hash: 'SHA-256',
+      },
+      baseKey,
+      256
+    )
+  );
+  secretBytes.fill(0);
+  return rootBits;
+}
+
+async function hkdfExpandHex(rootBits, infoLabel) {
+  const hkdfKey = await window.crypto.subtle.importKey('raw', rootBits, 'HKDF', false, ['deriveBits']);
+  const derived = new Uint8Array(
+    await window.crypto.subtle.deriveBits(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: textEncoder.encode('PairWire-Topic-Domain-v4'),
+        info: textEncoder.encode(infoLabel),
+      },
+      hkdfKey,
+      256
+    )
+  );
+  const hex = bytesToHex(derived);
+  derived.fill(0);
+  return hex;
+}
+
+/**
+ * Oda Kodu + Kullanıcı Parolası + 10 Dakikalık UTC Zaman Penceresi bileşiminden
+ * PBKDF2-SHA256 (100.000 iterasyon) + HKDF-SHA256 ile birleşik gizli anahtar ve kör MQTT topic
+ * adresini (p2p-secure-v4/<hash>/...) türetir.
+ * @param {string} roomCode
+ * @param {string} userPin
+ * @param {number} [timeWindow]
+ * @returns {Promise<{ compositeSecret: string, topicHash: string, offerTopic: string, answerTopic: string, timeWindow: number }>}
+ */
+export async function deriveCompositeTopic(roomCode, userPin, timeWindow = getUtcTimeWindow(0)) {
+  const rootBits = await deriveTopicRootMaterial(roomCode, userPin, timeWindow);
+  try {
+    const [compositeSecret, topicHash] = await Promise.all([
+      hkdfExpandHex(rootBits, 'PairWire-Composite-Secret-v4'),
+      hkdfExpandHex(rootBits, 'PairWire-Topic-Master-v4'),
+    ]);
+
+    return {
+      compositeSecret,
+      topicHash,
+      offerTopic: `p2p-secure-v4/${topicHash}/offer`,
+      answerTopic: `p2p-secure-v4/${topicHash}/answer`,
+      timeWindow,
+    };
+  } finally {
+    rootBits.fill(0);
+  }
 }
 
 /**
  * Tek bir aracı broker'ın tüm handshake paketini veya ortak topic adresini görmesini
- * önlemek için bağımsız iki SHA-256 kör kanal (EMQX + HiveMQ) türetir.
+ * önlemek için PBKDF2 + HKDF tabanlı bağımsız iki kör kanal (EMQX + HiveMQ) türetir.
  * @param {string} roomCode
  * @param {string} userPin
  * @param {number} [timeWindow]
  */
 export async function deriveSplitTopics(roomCode, userPin, timeWindow = getUtcTimeWindow(0)) {
-  const base = await deriveCompositeTopic(roomCode, userPin, timeWindow);
+  const rootBits = await deriveTopicRootMaterial(roomCode, userPin, timeWindow);
+  try {
+    const [compositeSecret, topicHash, topicHashA, topicHashB] = await Promise.all([
+      hkdfExpandHex(rootBits, 'PairWire-Composite-Secret-v4'),
+      hkdfExpandHex(rootBits, 'PairWire-Topic-Master-v4'),
+      hkdfExpandHex(rootBits, 'PairWire-RelayA-EMQX-v4'),
+      hkdfExpandHex(rootBits, 'PairWire-RelayB-HIVEMQ-v4'),
+    ]);
 
-  const [digestA, digestB] = await Promise.all([
-    window.crypto.subtle.digest(
-      'SHA-256',
-      textEncoder.encode(`${base.compositeSecret}:RELAY_A_EMQX`)
-    ),
-    window.crypto.subtle.digest(
-      'SHA-256',
-      textEncoder.encode(`${base.compositeSecret}:RELAY_B_HIVEMQ`)
-    ),
-  ]);
-
-  const topicHashA = bytesToHex(new Uint8Array(digestA));
-  const topicHashB = bytesToHex(new Uint8Array(digestB));
-
-  return {
-    ...base,
-    topicHashA,
-    topicHashB,
-    offerTopicA: `p2p-secure-v3/${topicHashA}/offer`,
-    answerTopicA: `p2p-secure-v3/${topicHashA}/answer`,
-    probeTopicA: `p2p-secure-v3/${topicHashA}/probe`,
-    offerTopicB: `p2p-secure-v3/${topicHashB}/offer`,
-    answerTopicB: `p2p-secure-v3/${topicHashB}/answer`,
-    probeTopicB: `p2p-secure-v3/${topicHashB}/probe`,
-  };
+    return {
+      compositeSecret,
+      topicHash,
+      offerTopic: `p2p-secure-v4/${topicHash}/offer`,
+      answerTopic: `p2p-secure-v4/${topicHash}/answer`,
+      timeWindow,
+      topicHashA,
+      topicHashB,
+      offerTopicA: `p2p-secure-v4/${topicHashA}/offer`,
+      answerTopicA: `p2p-secure-v4/${topicHashA}/answer`,
+      probeTopicA: `p2p-secure-v4/${topicHashA}/probe`,
+      offerTopicB: `p2p-secure-v4/${topicHashB}/offer`,
+      answerTopicB: `p2p-secure-v4/${topicHashB}/answer`,
+      probeTopicB: `p2p-secure-v4/${topicHashB}/probe`,
+    };
+  } finally {
+    rootBits.fill(0);
+  }
 }
 
 /**

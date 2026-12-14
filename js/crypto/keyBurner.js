@@ -12,15 +12,11 @@ function readBurnedKeysArray() {
 }
 
 function writeBurnedKeysArray(list) {
+  const bounded = Array.isArray(list) ? list.slice(-200) : [];
   try {
-    window.localStorage.setItem(BURNED_KEYS_STORAGE_KEY, JSON.stringify(list));
+    window.localStorage.setItem(BURNED_KEYS_STORAGE_KEY, JSON.stringify(bounded));
   } catch {
-    try {
-      const trimmed = list.slice(-200);
-      window.localStorage.setItem(BURNED_KEYS_STORAGE_KEY, JSON.stringify(trimmed));
-    } catch {
-      // localStorage erişilemiyorsa sessiz geç
-    }
+    // localStorage erişilemiyorsa sessiz geç
   }
 }
 

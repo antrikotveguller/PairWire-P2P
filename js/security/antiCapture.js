@@ -1,23 +1,34 @@
 import { t } from '../i18n.js';
 
 function isMobileDevice() {
-  const ua = (navigator.userAgent || '').toLowerCase();
+  const hasNav = typeof navigator !== 'undefined';
+  const hasWin = typeof window !== 'undefined';
+  const ua = hasNav && typeof navigator.userAgent === 'string' ? navigator.userAgent.toLowerCase() : '';
   const coarsePointer =
-    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    hasWin &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
   const isIpadDesktopUa =
-    /macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
+    /macintosh/i.test(ua) &&
+    hasNav &&
+    typeof navigator.maxTouchPoints === 'number' &&
+    navigator.maxTouchPoints > 1;
   return coarsePointer || isIpadDesktopUa || /android|iphone|ipad|ipod|mobile|tablet/i.test(ua);
 }
 
 function isDesktopEnvironment() {
-  if (isMobileDevice()) return false;
+  if (typeof window === 'undefined' || isMobileDevice()) return false;
   const screenWidth = window.screen ? window.screen.width : window.innerWidth;
   return screenWidth >= 900 && window.innerWidth >= 600;
 }
 
 function clearClipboardSilently() {
   try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
       void navigator.clipboard.writeText('').catch(() => {});
     }
   } catch {
@@ -109,6 +120,7 @@ export class AntiCaptureShield {
     this.devToolsLatchTimer = null;
     this.devToolsBurnLatch = false;
     this.devToolsSignalActive = false;
+    this.lastFullscreenTransitionAt = 0;
     this.lastViewport = {
       w: window.innerWidth,
       h: window.innerHeight,
@@ -166,6 +178,49 @@ export class AntiCaptureShield {
     }
     if (!this.curtainActive && this.el.shell) {
       this.el.shell.classList.remove('is-privacy-blurred');
+    }
+  }
+
+  clearCurtain() {
+    this.curtainActive = false;
+    this.curtainReasonKey = 'privacyCurtainText';
+    this.curtainCustomReason = '';
+    if (this.el.curtain) {
+      this.el.curtain.classList.add('hidden');
+    }
+    if (!this.autoLockActive && this.el.shell) {
+      this.el.shell.classList.remove('is-privacy-blurred');
+    }
+    this.lastViewport = {
+      w: window.innerWidth,
+      h: window.innerHeight,
+      t: Date.now(),
+    };
+  }
+
+  markFullscreenTransition() {
+    this.lastFullscreenTransitionAt = Date.now();
+    this.lastViewport = {
+      w: window.innerWidth,
+      h: window.innerHeight,
+      t: Date.now(),
+    };
+  }
+
+  _releaseNativeFullscreen() {
+    try {
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        this.markFullscreenTransition();
+        void document.exitFullscreen().catch(() => {});
+      } else if (
+        document.webkitFullscreenElement &&
+        typeof document.webkitExitFullscreen === 'function'
+      ) {
+        this.markFullscreenTransition();
+        document.webkitExitFullscreen();
+      }
+    } catch {
+      // ignore fullscreen exit errors
     }
   }
 
@@ -280,6 +335,7 @@ export class AntiCaptureShield {
       return;
     }
 
+    this._releaseNativeFullscreen();
     this.curtainActive = true;
     this.el.curtainReason.textContent = resolvedText;
     this.el.shell.classList.add('is-privacy-blurred');
@@ -336,6 +392,7 @@ export class AntiCaptureShield {
       return;
     }
 
+    this._releaseNativeFullscreen();
     this.autoLockActive = true;
     this.wrongUnlockAttempts = 0;
     if (this.inactivityTimer !== null) {
@@ -483,6 +540,12 @@ export class AntiCaptureShield {
       }
     });
 
+    const onFullscreenTransition = () => {
+      this.markFullscreenTransition();
+    };
+    document.addEventListener('fullscreenchange', onFullscreenTransition);
+    document.addEventListener('webkitfullscreenchange', onFullscreenTransition);
+
     window.addEventListener('resize', () => {
       const now = Date.now();
       const dw = Math.abs(window.innerWidth - this.lastViewport.w);
@@ -492,11 +555,18 @@ export class AntiCaptureShield {
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
       const isTypingField =
         activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+      const isFullscreenContext = Boolean(
+        document.fullscreenElement ||
+          document.webkitFullscreenElement ||
+          document.querySelector?.('.is-pseudo-fullscreen') ||
+          now - this.lastFullscreenTransitionAt < 900
+      );
 
-      // Mobil sanal klavye açılıp kapanırken oluşan dikey boyut değişimlerini yoksay
+      // Mobil sanal klavye açılıp kapanırken ve tam ekran geçişlerinde oluşan boyut değişimlerini yoksay
       if (
         !isMobileDevice() &&
         !isTypingField &&
+        !isFullscreenContext &&
         this.callbacks.isSessionActive() &&
         dt < 450 &&
         (dw > 120 || dh > 120)
@@ -559,6 +629,7 @@ export class AntiCaptureShield {
       Boolean(
         node &&
           (node.id === 'chatInput' ||
+            node.id === 'stageChatInput' ||
             node.id === 'msg-input' ||
             node.id === 'stegoSecretTextInput')
       );

@@ -60,7 +60,7 @@
           </button>
           <button
             type="button"
-            class="cmd-win-btn cmd-win-close"
+            class="cmd-win-btn cmd-win-close hidden"
             id="cmdTitleCloseBtn"
             title="Oturumu İmha Et ve Kapat"
             aria-label="Oturumu imha et ve kapat"
@@ -139,7 +139,7 @@
           <button type="button" class="btn btn-secondary hidden" id="pwaInstallBtn" data-i18n="btnPwaInstall">
             Uygulamayı Yükle
           </button>
-          <button type="button" class="btn btn-danger" id="panicDestroyBtn" data-i18n="btnPanicDestroy">
+          <button type="button" class="btn btn-danger hidden" id="panicDestroyBtn" data-i18n="btnPanicDestroy">
             Oturumu İmha Et
           </button>
         </div>
@@ -375,6 +375,25 @@
                 </form>
               </section>
             </div>
+
+            <aside class="wizard-info-grid" aria-label="Sistem Mimarisi ve Gizlilik Notu">
+              <div class="wizard-info-box">
+                <h2 class="wizard-info-title" data-i18n="wizardArchTitle">
+                  [ MİMARİ // NASIL ÇALIŞIR? ]
+                </h2>
+                <p class="wizard-info-text" data-i18n="wizardArchBody">
+                  Oda Kodu ve ortak parola yalnızca el sıkışma verilerini şifrelemek için kullanılır. Şifrelenmiş bağlantı teklifi genel MQTT röleleri üzerinden eşleşir ve iki cihaz arasında doğrudan WebRTC P2P tüneli kurulur. Ardından mesajlar, dosyalar ve medya akışları uygulama sunucusuna uğramadan cihazdan cihaza ECDH P-384 + AES-256-GCM korumasıyla iletilir.
+                </p>
+              </div>
+              <div class="wizard-info-box wizard-info-disclaimer">
+                <h2 class="wizard-info-title" data-i18n="wizardNoticeTitle">
+                  [ GİZLİLİK POLİTİKASI &amp; SORUMLULUK NOTU ]
+                </h2>
+                <p class="wizard-info-text" data-i18n="wizardNoticeBody">
+                  Kişisel verileriniz hiçbir şekilde toplanmaz, izlenmez veya sunucularda saklanmaz; oturum verileri yalnızca geçici bellekte (RAM) işlenir. Bu uygulama bağımsız bir hobi projesidir ve gizliliğinizi tamamen garanti etmez (WebRTC bağlantısı gereği IP adresiniz karşı eş tarafından görülebilir). Hassas kullanımlar için VPN ve güçlü cihaz güvenliği gibi önlemlerinizi ayrıca almanız önerilir.
+                </p>
+              </div>
+            </aside>
           </div>
         </section>
       </main>
@@ -413,7 +432,7 @@
             </button>
           </div>
         </div>
-        <div class="comm-layout">
+        <div class="comm-layout" id="commLayout">
           <div class="comm-primary">
             <!-- Video & Ekran Paylaşımı -->
             <section class="workspace-section video-section hidden" id="videoSection" aria-labelledby="videoHeading">
@@ -426,38 +445,110 @@
               </div>
 
               <div class="video-stage" id="videoStage">
-                <div class="remote-video-wrap">
+                <div class="remote-video-wrap" id="remoteVideoWrap">
                   <video id="remoteVideo" class="remote-video" autoplay playsinline></video>
                   <div class="video-empty-overlay" id="remoteVideoPlaceholder" data-i18n="videoEmptyOverlay">
                     Karşı tarafın görüntü akışı bekleniyor
                   </div>
                   <div class="video-scrim-label" data-i18n="videoLabelPeer">Karşı Taraf</div>
-                </div>
 
-                <!-- Sürüklenebilir & Kapatılabilir Yerel PiP Katmanı -->
-                <div class="local-pip-wrap" id="localPipWrap">
-                  <video id="localVideo" class="local-video" autoplay muted playsinline></video>
-                  <div class="pip-header-controls">
-                    <span class="video-scrim-label" data-i18n="videoLabelSelf">Siz</span>
+                  <!-- Sürüklenebilir & Kapatılabilir Yerel PiP Katmanı -->
+                  <div class="local-pip-wrap" id="localPipWrap">
+                    <video id="localVideo" class="local-video" autoplay muted playsinline></video>
+                    <div class="pip-header-controls">
+                      <span class="video-scrim-label" data-i18n="videoLabelSelf">Siz</span>
+                      <button
+                        type="button"
+                        class="pip-toggle-btn"
+                        id="hidePipBtn"
+                        title="Yerel önizlemeyi küçült"
+                        aria-label="Yerel önizlemeyi gizle"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="pip-restore-btn hidden"
+                    id="showPipBtn"
+                  >
+                    Yerel Kamerayı Göster
+                  </button>
+
+                  <div class="stage-top-actions">
                     <button
                       type="button"
-                      class="pip-toggle-btn"
-                      id="hidePipBtn"
-                      title="Yerel önizlemeyi küçült"
-                      aria-label="Yerel önizlemeyi gizle"
+                      class="stage-fullscreen-btn stage-chat-toggle-btn"
+                      id="stageChatToggleBtn"
+                      data-i18n="btnStageChatHide"
+                      aria-pressed="true"
                     >
-                      ×
+                      Sohbeti Gizle
+                    </button>
+                    <button
+                      type="button"
+                      class="stage-fullscreen-btn"
+                      id="videoStageFullscreenBtn"
+                      data-i18n="btnVideoFullscreen"
+                      aria-pressed="false"
+                    >
+                      Tam Ekran
                     </button>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  class="pip-restore-btn hidden"
-                  id="showPipBtn"
-                >
-                  Yerel Kamerayı Göster
-                </button>
+                <!-- Tam Ekran Sağ Canlı Yayın Sohbeti (Twitch/Kick Tarzı) -->
+                <aside class="stage-live-chat hidden" id="stageLiveChatPanel" aria-label="Canlı Sohbet">
+                  <div class="stage-chat-header">
+                    <div class="stage-chat-title-wrap">
+                      <span class="stage-chat-title" data-i18n="stageChatTitle">CANLI SOHBET</span>
+                      <span class="stage-chat-badge" id="stageChatChannelBadge">ECDH P-384</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="stage-chat-close-btn"
+                      id="stageChatCloseBtn"
+                      aria-label="Canlı sohbeti gizle"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div class="stage-chat-messages" id="stageChatMessages" role="log" aria-live="polite">
+                    <div class="empty-state stage-chat-empty" id="stageChatEmptyState" data-i18n="stageChatEmpty">
+                      Mesajlar burada canlı akacak.
+                    </div>
+                  </div>
+                  <div class="typing-indicator stage-typing-indicator hidden" id="stageTypingIndicator" aria-live="polite" data-i18n="typingIndicator">
+                    Karşı taraf yazıyor...
+                  </div>
+                  <form class="stage-chat-composer" id="stageChatForm">
+                    <label for="stageChatInput" class="visually-hidden">Mesajınızı yazın</label>
+                    <input
+                      type="text"
+                      id="stageChatInput"
+                      class="text-input sk-protected-input"
+                      data-i18n-placeholder="chatInputDisabled"
+                      placeholder="Kanal kapalı..."
+                      autocomplete="off"
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-secondary stage-chat-kb-btn"
+                      id="stageChatKeyboardBtn"
+                      data-keyboard-toggle="true"
+                      aria-pressed="false"
+                      data-i18n="btnKeyboard"
+                      title="Sanal Klavyeyi Aç/Kapat"
+                    >
+                      Klavye
+                    </button>
+                    <button type="submit" class="btn btn-primary stage-chat-send-btn" id="stageChatSendBtn" data-i18n="btnSend">
+                      Gönder
+                    </button>
+                  </form>
+                </aside>
               </div>
 
               <!-- Yüzen / Dokunmatik Uyumlu Kontrol Çubuğu -->
@@ -473,6 +564,15 @@
                 </button>
                 <button type="button" class="btn btn-secondary btn-touch" id="toggleScreenShareBtn">
                   Ekran Paylaş
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-touch"
+                  id="toggleVideoFullscreenBtn"
+                  data-i18n="btnVideoFullscreen"
+                  aria-pressed="false"
+                >
+                  Tam Ekran
                 </button>
                 <button
                   type="button"
@@ -633,6 +733,15 @@
                   title="Kamera ve mikrofonu açarak görüntülü görüşmeye geç"
                 >
                   Kamerayı Aç
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary hidden"
+                  id="enableScreenShareBtn"
+                  data-i18n="btnScreenShareStart"
+                  title="Kamera açmadan doğrudan ekran veya sanal sunum tahtası paylaş"
+                >
+                  Ekran Paylaş
                 </button>
                 <button
                   type="button"

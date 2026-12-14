@@ -118,6 +118,13 @@ export class EcdhRatchet {
     this.trackedBuffers = [];
     this.ratchetCount = 0;
     this.pendingRatchets = new Map();
+    this._ratchetLock = Promise.resolve();
+  }
+
+  _withRatchetLock(task) {
+    const run = this._ratchetLock.then(task, task);
+    this._ratchetLock = run.catch(() => {});
+    return run;
   }
 
   _trackBuffer(uint8) {
@@ -312,33 +319,35 @@ export class EcdhRatchet {
    * @returns {Promise<{ pubBase64: string, aesKey: CryptoKey, chainKeyBytes: Uint8Array, mediaKeyBytes: Uint8Array, ratchetNumber: number }>}
    */
   async respondRatchetStep(peerPubBase64) {
-    const cryptoObj = getCrypto();
-    const keyPair = await cryptoObj.subtle.generateKey(
-      {
-        name: 'ECDH',
-        namedCurve: 'P-384',
-      },
-      true,
-      ['deriveBits', 'deriveKey']
-    );
-    const rawPub = this._trackBuffer(
-      new Uint8Array(await cryptoObj.subtle.exportKey('raw', keyPair.publicKey))
-    );
+    return this._withRatchetLock(async () => {
+      const cryptoObj = getCrypto();
+      const keyPair = await cryptoObj.subtle.generateKey(
+        {
+          name: 'ECDH',
+          namedCurve: 'P-384',
+        },
+        true,
+        ['deriveBits', 'deriveKey']
+      );
+      const rawPub = this._trackBuffer(
+        new Uint8Array(await cryptoObj.subtle.exportKey('raw', keyPair.publicKey))
+      );
 
-    const { aesKey, sharedKeyBytes, chainKeyBytes, mediaKeyBytes } = await this.deriveSharedAesKey(
-      peerPubBase64,
-      keyPair
-    );
-    zeroizeBuffer(sharedKeyBytes);
-    this.ratchetCount += 1;
+      const { aesKey, sharedKeyBytes, chainKeyBytes, mediaKeyBytes } = await this.deriveSharedAesKey(
+        peerPubBase64,
+        keyPair
+      );
+      zeroizeBuffer(sharedKeyBytes);
+      this.ratchetCount += 1;
 
-    return {
-      pubBase64: bytesToBase64(rawPub),
-      aesKey,
-      chainKeyBytes,
-      mediaKeyBytes,
-      ratchetNumber: this.ratchetCount,
-    };
+      return {
+        pubBase64: bytesToBase64(rawPub),
+        aesKey,
+        chainKeyBytes,
+        mediaKeyBytes,
+        ratchetNumber: this.ratchetCount,
+      };
+    });
   }
 
   /**
@@ -348,25 +357,27 @@ export class EcdhRatchet {
    * @returns {Promise<{ aesKey: CryptoKey, chainKeyBytes: Uint8Array, mediaKeyBytes: Uint8Array, ratchetNumber: number }>}
    */
   async completeRatchetStep(ratchetId, peerPubBase64) {
-    const keyPair = this.pendingRatchets.get(ratchetId);
-    if (!keyPair) {
-      throw new Error('Bekleyen ECDH ratchet oturumu bulunamadı.');
-    }
-    this.pendingRatchets.delete(ratchetId);
+    return this._withRatchetLock(async () => {
+      const keyPair = this.pendingRatchets.get(ratchetId);
+      if (!keyPair) {
+        throw new Error('Bekleyen ECDH ratchet oturumu bulunamadı.');
+      }
+      this.pendingRatchets.delete(ratchetId);
 
-    const { aesKey, sharedKeyBytes, chainKeyBytes, mediaKeyBytes } = await this.deriveSharedAesKey(
-      peerPubBase64,
-      keyPair
-    );
-    zeroizeBuffer(sharedKeyBytes);
-    this.ratchetCount += 1;
+      const { aesKey, sharedKeyBytes, chainKeyBytes, mediaKeyBytes } = await this.deriveSharedAesKey(
+        peerPubBase64,
+        keyPair
+      );
+      zeroizeBuffer(sharedKeyBytes);
+      this.ratchetCount += 1;
 
-    return {
-      aesKey,
-      chainKeyBytes,
-      mediaKeyBytes,
-      ratchetNumber: this.ratchetCount,
-    };
+      return {
+        aesKey,
+        chainKeyBytes,
+        mediaKeyBytes,
+        ratchetNumber: this.ratchetCount,
+      };
+    });
   }
 
   abortRatchetStep(ratchetId) {

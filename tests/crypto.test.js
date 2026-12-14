@@ -9,6 +9,7 @@ const { EcdhRatchet, zeroizeBuffer } = await import('../js/crypto/ecdhRatchet.js
 const {
   createHybridHandshakeContribution,
   deriveHybridSharedSecret,
+  detectHybridCapabilities,
 } = await import('../js/crypto/hybridKeyExchange.js');
 const {
   decryptHandshakePacket,
@@ -75,6 +76,10 @@ test('deriveSplitTopics + splitPacketXor + reconstructPacketXor + handshake AES-
   const topicA = await deriveCompositeTopic('K7M9', 'parola123', 1000);
   const split = await deriveSplitTopics('K7M9', 'parola123', 1000);
   assert.equal(topicA.topicHash, split.topicHash);
+  assert.equal(topicA.compositeSecret, split.compositeSecret);
+  assert.equal(split.compositeSecret.includes('parola123'), false);
+  assert.match(split.topicHash, /^[0-9a-f]{64}$/);
+  assert.match(split.offerTopicA, /^p2p-secure-v4\/[0-9a-f]{64}\/offer$/);
   assert.notEqual(split.topicHashA, split.topicHashB);
 
   const payload = { sdp: 'v=0...', role: 'offer', participantId: 'peer-1' };
@@ -267,12 +272,41 @@ test('SessionCipher supports out-of-order delivery up to MAX_SKIP=100 and reject
     ...packets[1].meta,
     keyId: packets[1].enc.keyId,
     n: packets[1].enc.n,
+    pn: packets[1].enc.pn,
   });
   assert.equal(out1, 'Mesaj #1');
+
+  // Tampered pn metadata must reject via AES-GCM AAD verification
+  const extraMeta = { id: 'ooo-extra', timestamp: 1700000009999, ttlMs: 0 };
+  const encExtra = await aliceCipher.encryptMessage('AAD kontrol', extraMeta);
+  await assert.rejects(() =>
+    bobCipher.decryptMessage(encExtra.iv, encExtra.ct, {
+      ...extraMeta,
+      keyId: encExtra.keyId,
+      n: encExtra.n,
+      pn: encExtra.pn + 1,
+    })
+  );
 
   alice.zeroize();
   bob.zeroize();
   aliceCipher.destroy();
   bobCipher.destroy();
+});
+
+test('SessionCipher fails closed on non-extractable keys without fallback seed and detectHybridCapabilities avoids false ML-KEM claims', async () => {
+  const nonExtractableKey = await globalThis.crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  const cipher = new SessionCipher();
+  cipher.setInitialKey(nonExtractableKey);
+  await assert.rejects(() => cipher.encryptMessage('Should not use fallback seed'));
+  cipher.destroy();
+
+  const caps = await detectHybridCapabilities();
+  assert.equal(caps.mlKemSupported, false);
+  assert.equal(caps.mode.includes('ML-KEM'), false);
 });
 

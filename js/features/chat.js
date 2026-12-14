@@ -40,6 +40,17 @@ export class ChatFeature {
     this.expectedPeerParticipantId = typeof expectedPeerPid === 'string' ? expectedPeerPid : '';
   }
 
+  _isCanonicalRatchetInitiator() {
+    if (
+      this.localParticipantId &&
+      this.expectedPeerParticipantId &&
+      this.localParticipantId !== this.expectedPeerParticipantId
+    ) {
+      return this.localParticipantId < this.expectedPeerParticipantId;
+    }
+    return true;
+  }
+
   isAcceleratedRatchet() {
     return this.acceleratedRatchet;
   }
@@ -242,6 +253,10 @@ export class ChatFeature {
         }
 
         this._sendOrQueue({ type: 'chat-ack', id: messageId }, true);
+      } else if (packet.type === 'ratchet-request') {
+        if (this._isCanonicalRatchetInitiator() && !this.ratchetInFlight) {
+          void this._triggerKeyRatchet();
+        }
       } else if (
         packet.type === 'ratchet-init' &&
         typeof packet.ratchetId === 'string' &&
@@ -322,10 +337,19 @@ export class ChatFeature {
       return;
     }
 
+    if (!this._isCanonicalRatchetInitiator()) {
+      this._sendOrQueue({ type: 'ratchet-request' }, true);
+      return;
+    }
+
     this.ratchetInFlight = true;
     let createdRatchetId = null;
     try {
       const { ratchetId, pubBase64 } = await this.ecdhRatchet.beginRatchetStep();
+      if (!this.channel || !this.ecdhRatchet || !this.ratchetInFlight) {
+        this.ecdhRatchet?.abortRatchetStep(ratchetId);
+        return;
+      }
       createdRatchetId = ratchetId;
       this.activeRatchetId = ratchetId;
 
@@ -368,6 +392,28 @@ export class ChatFeature {
     if (!this.ecdhRatchet || !this.sessionCipher || !this.channel) return;
     if (this.channel.readyState === 'closed' || this.channel.readyState === 'closing') return;
 
+    // Eşzamanlı ratchet-init çarpışma koruması (Tie-Break)
+    if (this.ratchetInFlight) {
+      const hasDistinctIds =
+        this.localParticipantId &&
+        this.expectedPeerParticipantId &&
+        this.localParticipantId !== this.expectedPeerParticipantId;
+      const localWins = hasDistinctIds
+        ? this._isCanonicalRatchetInitiator()
+        : Boolean(this.activeRatchetId && this.activeRatchetId < ratchetId);
+
+      if (localWins) {
+        return;
+      }
+
+      if (this.activeRatchetId) {
+        this.ecdhRatchet.abortRatchetStep(this.activeRatchetId);
+      }
+      this._clearRatchetTimeout();
+      this.activeRatchetId = null;
+      this.ratchetInFlight = false;
+    }
+
     try {
       const { pubBase64, aesKey, chainKeyBytes, mediaKeyBytes, ratchetNumber } =
         await this.ecdhRatchet.respondRatchetStep(peerPubBase64);
@@ -399,6 +445,7 @@ export class ChatFeature {
 
   async _handleRatchetAck(ratchetId, peerPubBase64) {
     if (!this.ecdhRatchet || !this.sessionCipher) return;
+    if (this.activeRatchetId !== ratchetId) return;
     try {
       const { aesKey, chainKeyBytes, mediaKeyBytes, ratchetNumber } =
         await this.ecdhRatchet.completeRatchetStep(ratchetId, peerPubBase64);
@@ -417,11 +464,11 @@ export class ChatFeature {
     } catch {
       // Hatalı ack yoksayılır
     } finally {
-      this._clearRatchetTimeout();
       if (this.activeRatchetId === ratchetId) {
+        this._clearRatchetTimeout();
         this.activeRatchetId = null;
+        this.ratchetInFlight = false;
       }
-      this.ratchetInFlight = false;
     }
   }
 

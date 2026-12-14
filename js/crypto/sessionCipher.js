@@ -43,14 +43,16 @@ function buildAadBytes(meta = {}) {
     timestamp: typeof meta.timestamp === 'number' ? meta.timestamp : 0,
     ttlMs: typeof meta.ttlMs === 'number' ? meta.ttlMs : 0,
     keyId: typeof meta.keyId === 'string' ? meta.keyId : 'initial',
+    n: typeof meta.n === 'number' && Number.isInteger(meta.n) && meta.n >= 0 ? meta.n : 0,
+    pn: typeof meta.pn === 'number' && Number.isInteger(meta.pn) && meta.pn >= 0 ? meta.pn : 0,
   };
   return textEncoder.encode(JSON.stringify(normalized));
 }
 
 async function deriveInitialChainSeed(aesKey, keyId) {
   const cryptoObj = getCrypto();
+  const rawKey = new Uint8Array(await cryptoObj.subtle.exportKey('raw', aesKey));
   try {
-    const rawKey = new Uint8Array(await cryptoObj.subtle.exportKey('raw', aesKey));
     const ikm = await cryptoObj.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveBits']);
     const seed = new Uint8Array(
       await cryptoObj.subtle.deriveBits(
@@ -64,13 +66,9 @@ async function deriveInitialChainSeed(aesKey, keyId) {
         256
       )
     );
-    zeroizeBuffer(rawKey);
     return seed;
-  } catch {
-    const fallbackSeed = new Uint8Array(
-      await cryptoObj.subtle.digest('SHA-256', textEncoder.encode(`PairWire-Fallback-${keyId}`))
-    );
-    return fallbackSeed;
+  } finally {
+    zeroizeBuffer(rawKey);
   }
 }
 
@@ -295,7 +293,7 @@ export class SessionCipher {
 
     const paddedPlaintext = padMessage512(plaintext);
     const iv = cryptoObj.getRandomValues(new Uint8Array(IV_LENGTH));
-    const aad = buildAadBytes({ ...meta, keyId });
+    const aad = buildAadBytes({ ...meta, keyId, n, pn });
 
     try {
       const oneTimeAesKey = await cryptoObj.subtle.importKey(
@@ -351,13 +349,16 @@ export class SessionCipher {
     const hasExplicitCounter = typeof meta.n === 'number' && Number.isInteger(meta.n) && meta.n >= 0;
     const targetN = hasExplicitCounter ? meta.n : epoch.recvCounter;
 
+    const targetPn =
+      typeof meta.pn === 'number' && Number.isInteger(meta.pn) && meta.pn >= 0 ? meta.pn : 0;
+
     if (epoch.consumedRecv.has(targetN)) {
       throw new Error('Tek kullanımlık mesaj anahtarı zaten kullanıldı (replay engellendi).');
     }
 
     const iv = base64ToBytes(ivBase64);
     const ct = base64ToBytes(ctBase64);
-    const aad = buildAadBytes({ ...meta, keyId });
+    const aad = buildAadBytes({ ...meta, keyId, n: targetN, pn: targetPn });
 
     let messageKeyBytes = null;
     let consumedFromSkipCache = false;

@@ -92,3 +92,170 @@ test('MediaFrameCipher encrypts/decrypts video & audio frames, preserves unencry
   wrongCipher.destroy();
   assert.equal(senderCipher.isReady(), false);
 });
+
+test('MediaFrameCipher retains previous epoch key as decrypt fallback during key rotation', async () => {
+  const rootKey = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const key0 = await deriveMediaFrameKeyBytes(rootKey, 'epoch-0');
+  const key1 = await deriveMediaFrameKeyBytes(rootKey, 'epoch-1');
+
+  const sender = new MediaFrameCipher();
+  const receiver = new MediaFrameCipher();
+
+  await sender.setKeyBytes(key0);
+  await receiver.setKeyBytes(key0);
+
+  const rawFrame = new Uint8Array(40).fill(0x2a);
+  const inFlightFromEpoch0 = await sender.encryptFrame(rawFrame, {
+    mediaKind: 'video',
+    frameType: 'delta',
+  });
+
+  // Receiver rotates to epoch-1 slightly before in-flight epoch-0 packet arrives
+  await receiver.setKeyBytes(key1);
+  const decrypted = await receiver.decryptFrame(inFlightFromEpoch0, {
+    mediaKind: 'video',
+    frameType: 'delta',
+  });
+  assert.deepEqual(decrypted, rawFrame);
+
+  sender.destroy();
+  receiver.destroy();
+});
+
+test('PeerConnectionManager preserves pendingMediaKeyBytes across _initPeerConnection and clears on explicit close', async () => {
+  const { PeerConnectionManager } = await import('../js/webrtc/connection.js');
+  const manager = new PeerConnectionManager();
+  const key = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  await manager.setMediaEncryptionKey(key);
+  assert.deepEqual(manager.pendingMediaKeyBytes, key);
+
+  // Simulate _initPeerConnection internal close preserving the newly derived media key
+  manager.close({ preserveMediaKey: true });
+  assert.deepEqual(manager.pendingMediaKeyBytes, key);
+
+  // Explicit close must wipe pendingMediaKeyBytes
+  manager.close();
+  assert.equal(manager.pendingMediaKeyBytes, null);
+});
+
+test('MediaCallFeature.startVirtualScreenShare prepares visibility before captureStream and attaches virtual track', async () => {
+  const { MediaCallFeature } = await import('../js/features/mediaCall.js');
+  const events = [];
+  let replacedTrack = null;
+  let requestedFrame = false;
+
+  const fakeTrack = {
+    kind: 'video',
+    enabled: false,
+    readyState: 'live',
+    contentHint: '',
+    requestFrame() {
+      requestedFrame = true;
+    },
+    stop() {},
+  };
+  const fakeStream = {
+    getVideoTracks: () => [fakeTrack],
+    getTracks: () => [fakeTrack],
+  };
+  const fakeCanvas = {
+    captureStream: () => {
+      events.push('captureStream');
+      return fakeStream;
+    },
+  };
+  const fakeSender = {
+    replaceTrack: async (track) => {
+      events.push('replaceTrack');
+      replacedTrack = track;
+    },
+    getParameters: () => ({ encodings: [{ active: false }] }),
+    setParameters: async () => {},
+  };
+
+  const mediaCall = new MediaCallFeature({
+    onPrepareVirtualScreen: () => {
+      events.push('prepareVisible');
+    },
+    onScreenShareChange: (sharing, virtual) => {
+      events.push(`change:${sharing}:${virtual}`);
+    },
+  });
+
+  const res = await mediaCall.startVirtualScreenShare(fakeSender, fakeCanvas);
+  assert.deepEqual(res, { active: true, virtual: true });
+  assert.equal(events[0], 'prepareVisible');
+  assert.equal(events[1], 'captureStream');
+  assert.equal(events[2], 'replaceTrack');
+  assert.equal(replacedTrack, fakeTrack);
+  assert.equal(fakeTrack.enabled, true);
+  assert.equal(fakeTrack.contentHint, 'detail');
+  assert.equal(requestedFrame, true);
+});
+
+test('MediaCallFeature.toggleScreenShare tracks acquiring state and attaches native display track without duplicate gate when confirmed', async () => {
+  const { MediaCallFeature } = await import('../js/features/mediaCall.js');
+  const prevNav = globalThis.navigator;
+  const acquiringStates = [];
+  let forcePromptArg = null;
+  let replacedTrack = null;
+
+  const screenTrack = {
+    kind: 'video',
+    enabled: false,
+    readyState: 'live',
+    contentHint: '',
+    onended: null,
+    stop() {},
+  };
+  const screenStream = {
+    getVideoTracks: () => [screenTrack],
+    getTracks: () => [screenTrack],
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        getDisplayMedia: async () => screenStream,
+      },
+    },
+  });
+
+  try {
+    const fakeGate = {
+      setAcquiringMedia: (val) => acquiringStates.push(val),
+      isSessionConfirmed: () => true,
+      quarantineAndConfirm: async (stream, opts) => {
+        forcePromptArg = opts.forcePrompt;
+        return { approved: true, aborted: false, stream };
+      },
+    };
+    const fakeSender = {
+      replaceTrack: async (track) => {
+        replacedTrack = track;
+      },
+      getParameters: () => ({ encodings: [{}] }),
+      setParameters: async () => {},
+    };
+
+    const mediaCall = new MediaCallFeature({
+      hardwareGate: fakeGate,
+      onRequestPermission: async () => true,
+    });
+
+    const res = await mediaCall.toggleScreenShare(fakeSender, null);
+    assert.deepEqual(res, { active: true, virtual: false });
+    assert.deepEqual(acquiringStates, [true, false]);
+    assert.equal(forcePromptArg, false);
+    assert.equal(replacedTrack, screenTrack);
+    assert.equal(screenTrack.enabled, true);
+    assert.equal(screenTrack.contentHint, 'detail');
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: prevNav,
+    });
+  }
+});
+

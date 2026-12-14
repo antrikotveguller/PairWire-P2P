@@ -344,6 +344,32 @@ test('AntiCaptureShield shows temporary visual curtain on tab/focus switch and r
     winListeners.get('blur')?.();
     assert.equal(shield.curtainActive, false);
     assert.equal(curtainEl.classList.contains('hidden'), true);
+
+    // Tam ekran geçişlerinde resize olayı sahte gizlilik perdesi tetiklememeli ve clearCurtain() her şeyi temizlemeli
+    curtainAllowed = true;
+    shield.activateCurtain('', 'privacyCurtainText');
+    assert.equal(shield.curtainActive, true);
+    shield.clearCurtain();
+    assert.equal(shield.curtainActive, false);
+    assert.equal(curtainEl.classList.contains('hidden'), true);
+    assert.equal(shellEl.classList.contains('is-privacy-blurred'), false);
+
+    const prevNavDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: undefined,
+      });
+      shield.markFullscreenTransition();
+      globalThis.window.innerWidth = 1920;
+      globalThis.window.innerHeight = 1080;
+      winListeners.get('resize')?.();
+      assert.equal(shield.curtainActive, false);
+    } finally {
+      if (prevNavDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', prevNavDescriptor);
+      }
+    }
   } finally {
     shield.destroy();
     globalThis.window.addEventListener = prevAdd;

@@ -27,6 +27,7 @@ export class PeerConnectionManager {
 
     this.mediaE2eeCapability = this.detectMediaE2eeCapability();
     this.mediaE2eeMode = 'dtls-srtp';
+    this.mediaE2eePassthrough = false;
     this.mediaTransformWorker = null;
     this.pendingMediaKeyBytes = null;
     this.transformedSenders = new WeakSet();
@@ -98,6 +99,9 @@ export class PeerConnectionManager {
         }
       };
       this.mediaTransformWorker = worker;
+      if (this.mediaE2eePassthrough) {
+        this.mediaTransformWorker.postMessage({ type: 'set-passthrough', enabled: true });
+      }
       if (this.pendingMediaKeyBytes) {
         const copy = new Uint8Array(this.pendingMediaKeyBytes);
         this.mediaTransformWorker.postMessage({ type: 'set-key', keyBytes: copy }, [copy.buffer]);
@@ -106,6 +110,20 @@ export class PeerConnectionManager {
       this.mediaTransformWorker = null;
     }
     return this.mediaTransformWorker;
+  }
+
+  setMediaPassthrough(enabled) {
+    this.mediaE2eePassthrough = Boolean(enabled);
+    if (this.mediaTransformWorker) {
+      this.mediaTransformWorker.postMessage({
+        type: 'set-passthrough',
+        enabled: this.mediaE2eePassthrough,
+      });
+    }
+    if (this.mediaE2eePassthrough) {
+      this.mediaE2eeMode = 'dtls-srtp';
+      this._notifyMediaE2eeStatus();
+    }
   }
 
   async setMediaEncryptionKey(keyBytes) {
@@ -138,8 +156,13 @@ export class PeerConnectionManager {
     }
 
     const cipher = this.inlineFrameCipher;
+    const manager = this;
     const transform = new TransformStream({
       async transform(encodedFrame, controller) {
+        if (manager.mediaE2eePassthrough) {
+          controller.enqueue(encodedFrame);
+          return;
+        }
         if (!cipher.isReady()) return;
         try {
           const inputBytes = new Uint8Array(encodedFrame.data);
@@ -235,6 +258,36 @@ export class PeerConnectionManager {
     }
   }
 
+  _preferVp8OnVideoTransceiver(transceiver) {
+    if (
+      !transceiver ||
+      typeof transceiver.setCodecPreferences !== 'function' ||
+      typeof RTCRtpReceiver === 'undefined' ||
+      typeof RTCRtpReceiver.getCapabilities !== 'function'
+    ) {
+      return;
+    }
+    try {
+      const caps = RTCRtpReceiver.getCapabilities('video');
+      if (!caps || !Array.isArray(caps.codecs) || caps.codecs.length === 0) return;
+      const vp8 = [];
+      const others = [];
+      for (const codec of caps.codecs) {
+        const mime = String(codec.mimeType || '').toLowerCase();
+        if (mime === 'video/vp8') {
+          vp8.push(codec);
+        } else {
+          others.push(codec);
+        }
+      }
+      if (vp8.length > 0) {
+        transceiver.setCodecPreferences([...vp8, ...others]);
+      }
+    } catch {
+      // Tarayıcı codec tercihini desteklemiyorsa varsayılan sırayla devam et
+    }
+  }
+
   _attachAllTransceiverTransforms() {
     if (this.videoTransceiver) {
       this._applySenderTransform(this.videoTransceiver.sender, 'video');
@@ -260,7 +313,7 @@ export class PeerConnectionManager {
   }
 
   _initPeerConnection() {
-    this.close();
+    this.close({ preserveMediaKey: true });
 
     let pc;
     if (this.mediaE2eeCapability === 'insertable-streams') {
@@ -318,7 +371,7 @@ export class PeerConnectionManager {
     pc.ontrack = (event) => {
       if (this.pc !== pc || !this.remoteStream) return;
       const incomingTrack = event.track;
-      if (event.receiver) {
+      if (event.receiver && !this.mediaE2eePassthrough) {
         this._applyReceiverTransform(event.receiver, incomingTrack.kind === 'audio' ? 'audio' : 'video');
       }
 
@@ -551,6 +604,9 @@ export class PeerConnectionManager {
     this.videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
     this.audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
     this._attachAllTransceiverTransforms();
+    if (this.mediaE2eeMode !== 'dtls-srtp') {
+      this._preferVp8OnVideoTransceiver(this.videoTransceiver);
+    }
 
     this.chatChannel = pc.createDataChannel('chat', { ordered: true });
     if (typeof this.callbacks.onChatChannel === 'function') {
@@ -582,6 +638,7 @@ export class PeerConnectionManager {
       version: 1,
       type: 'offer',
       mode,
+      mediaE2eeCap: this.mediaE2eeMode === 'dtls-srtp' ? 'dtls-srtp' : 'frame',
       sdp: pc.localDescription.sdp,
       createdAt: Date.now(),
     };
@@ -593,6 +650,10 @@ export class PeerConnectionManager {
     }
 
     const pc = this._initPeerConnection();
+    const remoteAllowsFrame = offerPayload.mediaE2eeCap !== 'dtls-srtp';
+    if (!remoteAllowsFrame) {
+      this.mediaE2eePassthrough = true;
+    }
 
     await pc.setRemoteDescription({
       type: 'offer',
@@ -622,7 +683,14 @@ export class PeerConnectionManager {
       this.audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
     }
 
-    this._attachAllTransceiverTransforms();
+    if (remoteAllowsFrame && this.mediaE2eeCapability !== 'dtls-srtp') {
+      this._attachAllTransceiverTransforms();
+      if (this.mediaE2eeMode !== 'dtls-srtp') {
+        this._preferVp8OnVideoTransceiver(this.videoTransceiver);
+      }
+    } else {
+      this.setMediaPassthrough(true);
+    }
 
     const answer = await pc.createAnswer();
     if (!this._isConnectionAlive(pc)) {
@@ -644,6 +712,7 @@ export class PeerConnectionManager {
       version: 1,
       type: 'answer',
       mode: mode || offerPayload.mode || 'data-only',
+      mediaE2eeCap: this.mediaE2eeMode === 'dtls-srtp' ? 'dtls-srtp' : 'frame',
       sdp: pc.localDescription.sdp,
       createdAt: Date.now(),
     };
@@ -664,6 +733,10 @@ export class PeerConnectionManager {
 
     if (this.pc.signalingState !== 'have-local-offer') {
       throw new Error('Bağlantı durumu yanıt kabul etmek için uygun değil.');
+    }
+
+    if (answerPayload.mediaE2eeCap === 'dtls-srtp' && this.mediaE2eeMode !== 'dtls-srtp') {
+      this.setMediaPassthrough(true);
     }
 
     this.answerApplied = true;
@@ -757,7 +830,7 @@ export class PeerConnectionManager {
     }
   }
 
-  close() {
+  close({ preserveMediaKey = false } = {}) {
     this.stopStatsPolling();
 
     if (typeof this.iceWaitAborter === 'function') {
@@ -781,13 +854,14 @@ export class PeerConnectionManager {
       this.inlineFrameCipher = null;
     }
 
-    if (this.pendingMediaKeyBytes) {
+    if (!preserveMediaKey && this.pendingMediaKeyBytes) {
       zeroizeMediaBytes(this.pendingMediaKeyBytes);
       this.pendingMediaKeyBytes = null;
     }
 
     this.transformedSenders = new WeakSet();
     this.transformedReceivers = new WeakSet();
+    this.mediaE2eePassthrough = false;
     this.mediaE2eeMode = 'dtls-srtp';
     this._notifyMediaE2eeStatus();
 

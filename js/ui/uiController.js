@@ -108,6 +108,7 @@ export class UIController {
       pinJoinCancelBtn: document.getElementById('pinJoinCancelBtn'),
       pinJoinStatusText: document.getElementById('pinJoinStatusText'),
 
+      commLayout: document.getElementById('commLayout'),
       commView: document.getElementById('commView'),
       accessGrantedBanner: document.getElementById('accessGrantedBanner'),
       intrusionAlertBanner: document.getElementById('intrusionAlertBanner'),
@@ -116,6 +117,7 @@ export class UIController {
       intrusionDismissBtn: document.getElementById('intrusionDismissBtn'),
       videoSection: document.getElementById('videoSection'),
       videoStage: document.getElementById('videoStage'),
+      remoteVideoWrap: document.getElementById('remoteVideoWrap'),
       mediaE2eeBadge: document.getElementById('mediaE2eeBadge'),
       mediaStatusLabel: document.getElementById('mediaStatusLabel'),
       remoteVideo: document.getElementById('remoteVideo'),
@@ -124,10 +126,23 @@ export class UIController {
       localVideo: document.getElementById('localVideo'),
       hidePipBtn: document.getElementById('hidePipBtn'),
       showPipBtn: document.getElementById('showPipBtn'),
+      stageChatToggleBtn: document.getElementById('stageChatToggleBtn'),
+      videoStageFullscreenBtn: document.getElementById('videoStageFullscreenBtn'),
+      stageLiveChatPanel: document.getElementById('stageLiveChatPanel'),
+      stageChatCloseBtn: document.getElementById('stageChatCloseBtn'),
+      stageChatChannelBadge: document.getElementById('stageChatChannelBadge'),
+      stageChatMessages: document.getElementById('stageChatMessages'),
+      stageChatEmptyState: document.getElementById('stageChatEmptyState'),
+      stageTypingIndicator: document.getElementById('stageTypingIndicator'),
+      stageChatForm: document.getElementById('stageChatForm'),
+      stageChatInput: document.getElementById('stageChatInput'),
+      stageChatKeyboardBtn: document.getElementById('stageChatKeyboardBtn'),
+      stageChatSendBtn: document.getElementById('stageChatSendBtn'),
       toggleMicBtn: document.getElementById('toggleMicBtn'),
       toggleCamBtn: document.getElementById('toggleCamBtn'),
       switchCameraBtn: document.getElementById('switchCameraBtn'),
       toggleScreenShareBtn: document.getElementById('toggleScreenShareBtn'),
+      toggleVideoFullscreenBtn: document.getElementById('toggleVideoFullscreenBtn'),
       lowDataModeBtn: document.getElementById('lowDataModeBtn'),
       voiceProfileBtns: Array.from(document.querySelectorAll('.voice-profile-btn')),
 
@@ -156,6 +171,7 @@ export class UIController {
       chatChannelStatus: document.getElementById('chatChannelStatus'),
       stegoModeToggleBtn: document.getElementById('stegoModeToggleBtn'),
       enableMediaCallBtn: document.getElementById('enableMediaCallBtn'),
+      enableScreenShareBtn: document.getElementById('enableScreenShareBtn'),
       sasVerifyBtn: document.getElementById('sasVerifyBtn'),
       sasBadgeText: document.getElementById('sasBadgeText'),
       sasInfoPopover: document.getElementById('sasInfoPopover'),
@@ -209,6 +225,10 @@ export class UIController {
     this.lastChatEnabled = false;
     this.lastFileTransferEnabled = false;
     this.lastMediaState = [false, false, false, false, 'user', false, false];
+    this.isVideoStageFullscreen = false;
+    this.stageChatUserHidden = false;
+    this.isVirtualKeyboardLockedCallback = () => false;
+    this.onVideoFullscreenChange = null;
     this.onLanguageChange = null;
 
     this.boardState = {
@@ -219,6 +239,7 @@ export class UIController {
       backgroundImage: null,
       backgroundImageUrl: null,
       noteText: '',
+      heartbeatPhase: 0,
     };
 
     this._bindAlertClose();
@@ -229,6 +250,7 @@ export class UIController {
     this._bindRoomCodeInput();
     this._bindPipControls();
     this._bindPipDrag();
+    this._bindVideoFullscreen();
     this._bindVirtualBoard();
     this.renderVirtualBoardFrame();
     this.applyTranslations(getCurrentLang());
@@ -325,6 +347,7 @@ export class UIController {
     this._renderRatchetMeta();
     this.setMediaE2eeStatus(this.lastMediaE2eeStatus);
     this.updateMediaButtons(...this.lastMediaState);
+    this.syncVideoFullscreenState();
     this.setPinAutoCopyHint(this.el.pinAutoCopyHint?.classList.contains('is-copied'));
     this.setChatEnabled(
       this.lastChatEnabled,
@@ -593,9 +616,148 @@ export class UIController {
     });
   }
 
+  _bindVideoFullscreen() {
+    const onChange = () => {
+      this.syncVideoFullscreenState();
+      if (typeof this.onVideoFullscreenChange === 'function') {
+        this.onVideoFullscreenChange(this.isVideoStageFullscreen);
+      }
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    window.addEventListener('keydown', (event) => {
+      if (
+        event.key === 'Escape' &&
+        this.el.videoStage?.classList.contains('is-pseudo-fullscreen')
+      ) {
+        void this.exitVideoFullscreen();
+      }
+    });
+
+    const toggleStageChat = () => {
+      this.stageChatUserHidden = !this.stageChatUserHidden;
+      this.syncVideoFullscreenState();
+    };
+    this.el.stageChatToggleBtn?.addEventListener('click', toggleStageChat);
+    this.el.stageChatCloseBtn?.addEventListener('click', () => {
+      this.stageChatUserHidden = true;
+      this.syncVideoFullscreenState();
+    });
+  }
+
+  setIsVirtualKeyboardLocked(handler) {
+    this.isVirtualKeyboardLockedCallback =
+      typeof handler === 'function' ? handler : () => false;
+  }
+
+  setOnVideoFullscreenChange(handler) {
+    this.onVideoFullscreenChange = typeof handler === 'function' ? handler : null;
+  }
+
+  isVideoStageInFullscreen() {
+    const stage = this.el.videoStage;
+    if (!stage) return false;
+    return Boolean(
+      document.fullscreenElement === stage ||
+        document.webkitFullscreenElement === stage ||
+        stage.classList.contains('is-pseudo-fullscreen')
+    );
+  }
+
+  syncVideoFullscreenState() {
+    const active = this.isVideoStageInFullscreen();
+    this.isVideoStageFullscreen = active;
+    const label = active ? t('btnVideoExitFullscreen') : t('btnVideoFullscreen');
+    [this.el.videoStageFullscreenBtn, this.el.toggleVideoFullscreenBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.textContent = label;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList.toggle('is-active-toggle', active);
+    });
+
+    const showStageChat = active && !this.stageChatUserHidden;
+    if (this.el.stageLiveChatPanel) {
+      this.el.stageLiveChatPanel.classList.toggle('hidden', !showStageChat);
+    }
+    if (this.el.stageChatToggleBtn) {
+      this.el.stageChatToggleBtn.textContent = this.stageChatUserHidden
+        ? t('btnStageChatShow')
+        : t('btnStageChatHide');
+      this.el.stageChatToggleBtn.setAttribute('aria-pressed', String(!this.stageChatUserHidden));
+      this.el.stageChatToggleBtn.classList.toggle('is-active-toggle', !this.stageChatUserHidden);
+    }
+    if (showStageChat && this.el.stageChatMessages) {
+      this.el.stageChatMessages.scrollTop = this.el.stageChatMessages.scrollHeight;
+    }
+  }
+
+  async toggleVideoFullscreen() {
+    const stage = this.el.videoStage;
+    if (!stage) return false;
+    if (this.isVideoStageInFullscreen()) {
+      return this.exitVideoFullscreen();
+    }
+
+    if (typeof this.onVideoFullscreenChange === 'function') {
+      this.onVideoFullscreenChange(true);
+    }
+
+    if (!this.isVirtualKeyboardLockedCallback()) {
+      try {
+        if (typeof stage.requestFullscreen === 'function') {
+          await stage.requestFullscreen();
+          this.syncVideoFullscreenState();
+          return true;
+        }
+        if (typeof stage.webkitRequestFullscreen === 'function') {
+          stage.webkitRequestFullscreen();
+          this.syncVideoFullscreenState();
+          return true;
+        }
+      } catch {
+        // iOS Safari veya iframe tam ekran kısıtı varsa CSS tam ekran katmanına geç
+      }
+    }
+
+    stage.classList.add('is-pseudo-fullscreen');
+    this.syncVideoFullscreenState();
+    return true;
+  }
+
+  async exitVideoFullscreen() {
+    const stage = this.el.videoStage;
+    if (typeof this.onVideoFullscreenChange === 'function') {
+      this.onVideoFullscreenChange(false);
+    }
+    if (stage) {
+      stage.classList.remove('is-pseudo-fullscreen');
+    }
+    try {
+      if (stage && document.fullscreenElement === stage && document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (stage && document.webkitFullscreenElement === stage && document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+    } catch {
+      // Tam ekran çıkışı zaten gerçekleşmiş olabilir
+    }
+    this.syncVideoFullscreenState();
+    return false;
+  }
+
+  setSessionDestroyVisible(visible) {
+    const show = Boolean(visible);
+    if (this.el.panicDestroyBtn) {
+      this.el.panicDestroyBtn.classList.toggle('hidden', !show);
+    }
+    if (this.el.cmdTitleCloseBtn) {
+      this.el.cmdTitleCloseBtn.classList.toggle('hidden', !show);
+    }
+  }
+
   _bindPipDrag() {
     const pip = this.el.localPipWrap;
-    const stage = this.el.videoStage;
+    const stage = this.el.remoteVideoWrap || this.el.videoStage;
     let dragging = false;
     let offsetX = 0;
     let offsetY = 0;
@@ -840,6 +1002,23 @@ export class UIController {
       ctx.textBaseline = 'middle';
       ctx.fillText(note.slice(0, 72), 32, h - 42, w - 64);
     }
+
+    // Canlı kare kalp atışı: statik tahta beklerken dahi captureStream ve VP8 kodlayıcısının kare üretmesini sağlar
+    this.boardState.heartbeatPhase = (this.boardState.heartbeatPhase + 1) % 2;
+    const isBright = this.boardState.heartbeatPhase === 0;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillRect(w - 138, 16, 122, 32);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(w - 138, 16, 122, 32);
+    ctx.fillStyle = isBright ? '#10b981' : '#059669';
+    ctx.beginPath();
+    ctx.arc(w - 118, 32, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px Consolas, "Lucida Console", "Courier New", monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('LIVE BOARD', w - 104, 32);
   }
 
   setVirtualBoardVisible(visible) {
@@ -1172,27 +1351,88 @@ export class UIController {
   }
 
   showVideoSection(visible) {
-    this.el.videoSection.classList.toggle('hidden', !visible);
+    const show = Boolean(visible);
+    if (!show) {
+      void this.exitVideoFullscreen();
+    }
+    this.el.videoSection.classList.toggle('hidden', !show);
+    this.el.commLayout?.classList.toggle('has-live-media', show);
+    this.el.chatMessages?.classList.toggle('is-stream-feed', show);
+    if (show && this.el.chatMessages) {
+      this.el.chatMessages.scrollTop = this.el.chatMessages.scrollHeight;
+    }
+  }
+
+  _playMediaElement(videoEl, { allowGestureUnlock = false, hasAudio = true } = {}) {
+    if (!videoEl || typeof videoEl.play !== 'function') return;
+    try {
+      const result = videoEl.play();
+      if (result && typeof result.catch === 'function') {
+        result.catch((err) => {
+          if (allowGestureUnlock && err && err.name === 'NotAllowedError') {
+            // Sesli otomatik oynatma engellendiyse görüntünün/ekran paylaşımının anında akması için geçici sessiz oynat
+            if (!videoEl.muted) {
+              videoEl.muted = true;
+              void videoEl.play().catch(() => {});
+            }
+            if (hasAudio) {
+              this.showAlert(
+                'Tarayıcı uzaktan ses oynatmayı bekletti; sesi açmak için ekrana dokunun.',
+                'info'
+              );
+            }
+            const unlock = () => {
+              document.removeEventListener('pointerdown', unlock, true);
+              document.removeEventListener('keydown', unlock, true);
+              if (videoEl.srcObject) {
+                videoEl.muted = false;
+                void videoEl.play().catch(() => {});
+              }
+            };
+            document.addEventListener('pointerdown', unlock, { once: true, capture: true });
+            document.addEventListener('keydown', unlock, { once: true, capture: true });
+          }
+        });
+      }
+    } catch {
+      // ignore synchronous play errors
+    }
   }
 
   setLocalVideoStream(stream, { isScreenShare = false, facingMode = 'user' } = {}) {
-    this.el.localVideo.srcObject = stream || null;
+    const nextStream = stream || null;
+    if (this.el.localVideo.srcObject !== nextStream) {
+      this.el.localVideo.srcObject = nextStream;
+    }
+    if (!nextStream) {
+      this.el.localVideo.removeAttribute('src');
+      this.el.localVideo.load?.();
+    }
     this.el.localVideo.classList.toggle('is-screen-share', Boolean(isScreenShare));
     this.el.localVideo.classList.toggle('is-back-camera', facingMode === 'environment');
 
-    if (stream) {
+    if (nextStream) {
       this.showVideoSection(true);
+      this._playMediaElement(this.el.localVideo, { allowGestureUnlock: false });
       this.el.mediaStatusLabel.textContent = isScreenShare
         ? 'Ekran Paylaşımı Aktif'
         : 'Yerel Medya Aktif';
     }
   }
 
-  setRemoteVideoStream(stream, { hasVideo = true } = {}) {
-    this.el.remoteVideo.srcObject = stream || null;
-    this.el.remoteVideoPlaceholder.classList.toggle('hidden', Boolean(stream && hasVideo));
-    if (stream) {
+  setRemoteVideoStream(stream, { hasVideo = true, hasAudio = true } = {}) {
+    const nextStream = stream || null;
+    if (this.el.remoteVideo.srcObject !== nextStream) {
+      this.el.remoteVideo.srcObject = nextStream;
+    }
+    if (!nextStream) {
+      this.el.remoteVideo.removeAttribute('src');
+      this.el.remoteVideo.load?.();
+    }
+    this.el.remoteVideoPlaceholder.classList.toggle('hidden', Boolean(nextStream && hasVideo));
+    if (nextStream) {
       this.showVideoSection(true);
+      this._playMediaElement(this.el.remoteVideo, { allowGestureUnlock: true, hasAudio });
       this.el.mediaStatusLabel.textContent = hasVideo
         ? 'Canlı Görüşme Aktif'
         : 'Ses Akışı Aktif';
@@ -1203,9 +1443,15 @@ export class UIController {
     this.el.remoteVideoPlaceholder.classList.toggle('hidden', Boolean(hasVideo));
     if (hasVideo) {
       this.showVideoSection(true);
+      if (this.el.remoteVideo.srcObject) {
+        this._playMediaElement(this.el.remoteVideo, { allowGestureUnlock: true, hasAudio });
+      }
       this.el.mediaStatusLabel.textContent = 'Canlı Görüşme Aktif';
     } else if (hasAudio) {
       this.showVideoSection(true);
+      if (this.el.remoteVideo.srcObject) {
+        this._playMediaElement(this.el.remoteVideo, { allowGestureUnlock: true, hasAudio: true });
+      }
       this.el.mediaStatusLabel.textContent = 'Ses Akışı Aktif';
     }
   }
@@ -1235,6 +1481,12 @@ export class UIController {
 
     if (this.el.enableMediaCallBtn) {
       this.el.enableMediaCallBtn.classList.toggle('hidden', hasLocalMedia || !canAttachMedia);
+    }
+    if (this.el.enableScreenShareBtn) {
+      this.el.enableScreenShareBtn.classList.toggle(
+        'hidden',
+        hasLocalMedia || isScreenSharing || !canAttachMedia
+      );
     }
 
     this.el.toggleMicBtn.textContent = isMuted ? t('btnMicUnmute') : t('btnMicMute');
@@ -1299,6 +1551,7 @@ export class UIController {
     };
 
     applyBtnState(this.el.chatKeyboardBtn, isOpen && (!targetEl || targetEl === this.el.chatInput));
+    applyBtnState(this.el.stageChatKeyboardBtn, isOpen && targetEl === this.el.stageChatInput);
     applyBtnState(this.el.hostKeyboardBtn, isOpen && targetEl === this.el.pinHostInput);
     applyBtnState(
       this.el.joinKeyboardBtn,
@@ -1317,6 +1570,21 @@ export class UIController {
     this.el.chatSendBtn.disabled = !enabled;
     if (this.el.chatKeyboardBtn) {
       this.el.chatKeyboardBtn.disabled = !enabled;
+    }
+    if (this.el.stageChatInput) {
+      this.el.stageChatInput.disabled = !enabled;
+      this.el.stageChatInput.placeholder = enabled
+        ? t('chatInputPlaceholder')
+        : t('chatInputDisabled');
+    }
+    if (this.el.stageChatSendBtn) {
+      this.el.stageChatSendBtn.disabled = !enabled;
+    }
+    if (this.el.stageChatKeyboardBtn) {
+      this.el.stageChatKeyboardBtn.disabled = !enabled;
+    }
+    if (this.el.stageChatChannelBadge) {
+      this.el.stageChatChannelBadge.textContent = enabled ? 'ECDH P-384' : t('chatStatusClosed');
     }
     if (this.el.stegoModeToggleBtn) {
       this.el.stegoModeToggleBtn.classList.toggle('hidden', !enabled);
@@ -1457,6 +1725,7 @@ export class UIController {
 
   setPeerTyping(isTyping) {
     this.el.typingIndicator.classList.toggle('hidden', !isTyping);
+    this.el.stageTypingIndicator?.classList.toggle('hidden', !isTyping);
   }
 
   _ensureExpiryTicker() {
@@ -1470,16 +1739,16 @@ export class UIController {
 
       const now = Date.now();
       this.messageRows.forEach((entry) => {
-        if (!entry.ttlEl || !entry.expiresAt) return;
+        if (!entry.expiresAt) return;
         const secsLeft = Math.max(0, Math.ceil((entry.expiresAt - now) / 1000));
-        entry.ttlEl.textContent = ` · ⏱ ${secsLeft} sn`;
+        const label = ` · ⏱ ${secsLeft} sn`;
+        if (entry.ttlEl) entry.ttlEl.textContent = label;
+        if (entry.stageTtlEl) entry.stageTtlEl.textContent = label;
       });
     }, 500);
   }
 
-  appendChatMessage({ id, sender, text, timestamp, ttlMs = 0, expiresAt = null, delivered }) {
-    this.el.chatEmptyState.classList.add('hidden');
-
+  _createChatBubbleNode({ sender, text, timestamp, ttlMs = 0, expiresAt = null, delivered }) {
     const bubble = document.createElement('div');
     bubble.className = 'chat-bubble';
     if (sender === 'self') bubble.classList.add('is-self');
@@ -1492,6 +1761,7 @@ export class UIController {
     bubble.appendChild(body);
 
     let ttlSpan = null;
+    let ackSpan = null;
     if (sender !== 'system') {
       const meta = document.createElement('span');
       meta.className = 'chat-meta';
@@ -1511,35 +1781,78 @@ export class UIController {
       }
 
       if (sender === 'self') {
-        const ackSpan = document.createElement('span');
+        ackSpan = document.createElement('span');
         ackSpan.className = 'chat-ack';
         ackSpan.dataset.delivered = delivered ? 'true' : 'false';
         ackSpan.textContent = ` ${delivered ? t('chatAckDelivered') : t('chatAckSending')}`;
         if (delivered) ackSpan.classList.add('is-delivered');
         meta.appendChild(ackSpan);
-        if (id) {
-          this.messageAckEls.set(id, ackSpan);
-        }
       }
 
       bubble.appendChild(meta);
     }
 
+    return { bubble, ttlSpan, ackSpan };
+  }
+
+  appendChatMessage({ id, sender, text, timestamp, ttlMs = 0, expiresAt = null, delivered }) {
+    this.el.chatEmptyState.classList.add('hidden');
+    this.el.stageChatEmptyState?.classList.add('hidden');
+
+    const primary = this._createChatBubbleNode({
+      sender,
+      text,
+      timestamp,
+      ttlMs,
+      expiresAt,
+      delivered,
+    });
+
+    let stageNode = null;
+    if (this.el.stageChatMessages) {
+      stageNode = this._createChatBubbleNode({
+        sender,
+        text,
+        timestamp,
+        ttlMs,
+        expiresAt,
+        delivered,
+      });
+    }
+
     if (id) {
-      this.messageRows.set(id, { bubble, ttlEl: ttlSpan, expiresAt });
-      if (ttlSpan) {
+      if (primary.ackSpan || stageNode?.ackSpan) {
+        this.messageAckEls.set(id, {
+          ackEl: primary.ackSpan,
+          stageAckEl: stageNode?.ackSpan || null,
+        });
+      }
+      this.messageRows.set(id, {
+        bubble: primary.bubble,
+        ttlEl: primary.ttlSpan,
+        stageBubble: stageNode?.bubble || null,
+        stageTtlEl: stageNode?.ttlSpan || null,
+        expiresAt,
+      });
+      if (primary.ttlSpan || stageNode?.ttlSpan) {
         this._ensureExpiryTicker();
       }
     }
 
-    this.el.chatMessages.appendChild(bubble);
+    this.el.chatMessages.appendChild(primary.bubble);
     this.el.chatMessages.scrollTop = this.el.chatMessages.scrollHeight;
+
+    if (this.el.stageChatMessages && stageNode) {
+      this.el.stageChatMessages.appendChild(stageNode.bubble);
+      this.el.stageChatMessages.scrollTop = this.el.stageChatMessages.scrollHeight;
+    }
   }
 
   removeChatMessage(id) {
     const entry = this.messageRows.get(id);
     if (entry) {
-      entry.bubble.remove();
+      entry.bubble?.remove();
+      entry.stageBubble?.remove();
       this.messageRows.delete(id);
     }
     this.messageAckEls.delete(id);
@@ -1549,6 +1862,15 @@ export class UIController {
     );
     if (remainingBubbles.length === 0) {
       this.el.chatEmptyState.classList.remove('hidden');
+    }
+
+    if (this.el.stageChatMessages) {
+      const remainingStage = Array.from(this.el.stageChatMessages.children).filter(
+        (child) => child !== this.el.stageChatEmptyState
+      );
+      if (remainingStage.length === 0) {
+        this.el.stageChatEmptyState?.classList.remove('hidden');
+      }
     }
   }
 
@@ -1565,14 +1887,26 @@ export class UIController {
       }
     });
     this.el.chatEmptyState.classList.remove('hidden');
+
+    if (this.el.stageChatMessages) {
+      Array.from(this.el.stageChatMessages.children).forEach((child) => {
+        if (child !== this.el.stageChatEmptyState) {
+          child.remove();
+        }
+      });
+      this.el.stageChatEmptyState?.classList.remove('hidden');
+    }
   }
 
   markMessageDelivered(id) {
-    const ackEl = this.messageAckEls.get(id);
-    if (!ackEl) return;
-    ackEl.dataset.delivered = 'true';
-    ackEl.textContent = ` ${t('chatAckDelivered')}`;
-    ackEl.classList.add('is-delivered');
+    const entry = this.messageAckEls.get(id);
+    if (!entry) return;
+    [entry.ackEl, entry.stageAckEl].forEach((ackEl) => {
+      if (!ackEl) return;
+      ackEl.dataset.delivered = 'true';
+      ackEl.textContent = ` ${t('chatAckDelivered')}`;
+      ackEl.classList.add('is-delivered');
+    });
   }
 
   setFileTransferEnabled(enabled) {
@@ -1682,7 +2016,11 @@ export class UIController {
   }
 
   resetAll() {
+    void this.exitVideoFullscreen();
+    this.setSessionDestroyVisible(false);
     this.dismissPermissionPrompt();
+    this.el.settingsModal?.classList.add('hidden');
+    this.el.iosInstallModal?.classList.add('hidden');
     this.hideAlert();
     this.setConnectionStatus('idle', t('statusReady'));
     this.setRttMs(null);
@@ -1756,14 +2094,19 @@ export class UIController {
     this.setVoiceProfile('NORMAL');
     this.updateMediaButtons(false, false, false, false, 'user', false, false);
 
+    this.stageChatUserHidden = false;
     this.setChatEnabled(false, t('chatStatusClosed'));
     this.clearSasFingerprint();
     this.setDisappearingTimerValue(0);
     this.setPeerTyping(false);
     this.el.chatInput.value = '';
+    if (this.el.stageChatInput) this.el.stageChatInput.value = '';
     this.clearChatMessages();
 
     this.setFileTransferEnabled(false);
+    if (this.el.fileTransferInput) this.el.fileTransferInput.value = '';
+    if (this.el.virtualImageInput) this.el.virtualImageInput.value = '';
+    if (this.el.joinPasteFallbackInput) this.el.joinPasteFallbackInput.value = '';
     this.transferRows.forEach((row) => row.container.remove());
     this.transferRows.clear();
     this.receivedFileBlobs.clear();

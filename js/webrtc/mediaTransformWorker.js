@@ -1,12 +1,18 @@
 import { MediaFrameCipher } from '../crypto/mediaFrameCipher.js';
 
 const cipher = new MediaFrameCipher();
+let passthroughEnabled = false;
 
 function handleTransform(transformer, direction, mediaKind) {
   if (!transformer || !transformer.readable || !transformer.writable) return;
 
   const streamTransform = new TransformStream({
     async transform(encodedFrame, controller) {
+      if (passthroughEnabled) {
+        controller.enqueue(encodedFrame);
+        return;
+      }
+
       if (!cipher.isReady()) {
         // Anahtar henüz kurulmadıysa şifresiz kare sızdırmak yerine düşür
         return;
@@ -46,7 +52,10 @@ self.addEventListener('message', async (event) => {
     } catch {
       // ignore invalid key update
     }
+  } else if (data.type === 'set-passthrough') {
+    passthroughEnabled = Boolean(data.enabled);
   } else if (data.type === 'destroy') {
+    passthroughEnabled = false;
     cipher.destroy();
   }
 });

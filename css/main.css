@@ -424,6 +424,25 @@ code {
   align-items: stretch;
 }
 
+@media (min-width: 1025px) {
+  .comm-layout.has-live-media {
+    grid-template-columns: minmax(0, 1.65fr) minmax(320px, 390px);
+    align-items: start;
+  }
+
+  .comm-layout.has-live-media .chat-section {
+    position: sticky;
+    top: 16px;
+    height: calc(100dvh - 108px);
+    max-height: 780px;
+    min-height: 480px;
+  }
+
+  .comm-layout.has-live-media .chat-messages {
+    max-height: none;
+  }
+}
+
 .comm-primary {
   display: flex;
   flex-direction: column;

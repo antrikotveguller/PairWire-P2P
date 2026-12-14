@@ -71,6 +71,75 @@ export function evaluateRoomSeatDecision({ localPid, localEcdhPub = '', packet }
   return { status: 'continue' };
 }
 
+/**
+ * EMQX (Part_A) ve HiveMQ (Part_B) kanallarından gelen XOR bölünmüş join-probe
+ * parçalarını bellekte birleştirip callback sonrasında tamponları sıfırlar.
+ */
+export function createSplitProbeReassembler(onReconstructed) {
+  const probeParts = new Map();
+
+  const clear = () => {
+    probeParts.forEach((entry) => {
+      if (entry.bodyA) entry.bodyA.fill(0);
+      if (entry.bodyB) entry.bodyB.fill(0);
+    });
+    probeParts.clear();
+  };
+
+  const acceptPart = (rawPayload, expectedPartType) => {
+    if (!rawPayload || rawPayload.length === 0) return;
+
+    let parsed;
+    try {
+      parsed = parseSplitPart(rawPayload);
+    } catch {
+      return;
+    }
+
+    if (parsed.partType !== expectedPartType) return;
+
+    let entry = probeParts.get(parsed.splitIdHex);
+    if (!entry) {
+      if (probeParts.size >= 32) {
+        const oldestKey = probeParts.keys().next().value;
+        const oldest = probeParts.get(oldestKey);
+        oldest?.bodyA?.fill(0);
+        oldest?.bodyB?.fill(0);
+        probeParts.delete(oldestKey);
+      }
+      entry = { bodyA: null, bodyB: null };
+      probeParts.set(parsed.splitIdHex, entry);
+    }
+
+    if (expectedPartType === 1) {
+      entry.bodyA?.fill(0);
+      entry.bodyA = parsed.body;
+    } else {
+      entry.bodyB?.fill(0);
+      entry.bodyB = parsed.body;
+    }
+
+    if (!entry.bodyA || !entry.bodyB) return;
+
+    probeParts.delete(parsed.splitIdHex);
+    try {
+      const reconstructed = reconstructPacketXor(entry.bodyA, entry.bodyB);
+      entry.bodyA.fill(0);
+      entry.bodyB.fill(0);
+      Promise.resolve(onReconstructed(reconstructed))
+        .catch(() => {})
+        .finally(() => {
+          reconstructed.fill(0);
+        });
+    } catch {
+      entry.bodyA.fill(0);
+      entry.bodyB.fill(0);
+    }
+  };
+
+  return { acceptPart, clear };
+}
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -541,12 +610,15 @@ export class PinBridgeSession {
         .then((nextTopics) => {
           if (this.canceled || !this.roomLocked || !this.clientA || !this.clientB) return;
           this.watchdogExtraTopics = nextTopics;
-          const handleExtraProbe = async (rawProbeBytes) => {
-            if (this.canceled || !this.roomLocked || !rawProbeBytes || rawProbeBytes.length < 24) {
+          const extraProbeReassembler = createSplitProbeReassembler(async (reconstructedProbe) => {
+            if (this.canceled || !this.roomLocked || !reconstructedProbe || reconstructedProbe.length < 24) {
               return;
             }
             try {
-              const probe = await decryptHandshakePacket(rawProbeBytes, nextTopics.compositeSecret);
+              const probe = await decryptHandshakePacket(
+                reconstructedProbe,
+                nextTopics.compositeSecret
+              );
               const probePid = String(probe?.pid || '');
               if (
                 probe &&
@@ -568,12 +640,20 @@ export class PinBridgeSession {
             } catch {
               // Yabancı veya anahtarsız gürültü yoksayılır
             }
-          };
+          });
           this.clientA.subscribe(nextTopics.probeTopicA, (payload) => {
-            void handleExtraProbe(payload);
+            if (this.canceled || !this.roomLocked) {
+              extraProbeReassembler.clear();
+              return;
+            }
+            extraProbeReassembler.acceptPart(payload, 1);
           });
           this.clientB.subscribe(nextTopics.probeTopicB, (payload) => {
-            void handleExtraProbe(payload);
+            if (this.canceled || !this.roomLocked) {
+              extraProbeReassembler.clear();
+              return;
+            }
+            extraProbeReassembler.acceptPart(payload, 2);
           });
         })
         .catch(() => {});
@@ -934,8 +1014,22 @@ export class PinBridgeSession {
       clientA.onCloseCallback = handleRelayDisconnect;
       clientB.onCloseCallback = handleRelayDisconnect;
 
-      const handleProbe = async (rawProbeBytes) => {
-        if (this.canceled) return;
+      const handleProbe = async (reconstructedProbeBytes) => {
+        if (this.canceled || !reconstructedProbeBytes || reconstructedProbeBytes.length < 24) {
+          return;
+        }
+
+        let probe;
+        try {
+          probe = await decryptHandshakePacket(reconstructedProbeBytes, compositeSecret);
+        } catch {
+          // Anahtarı doğrulayamayan yabancı trafik yoksayılır
+          return;
+        }
+
+        if (!probe || probe.type !== 'join-probe') {
+          return;
+        }
 
         if (!this.roomLocked) {
           if (settled || drainingAnswers) return;
@@ -948,46 +1042,48 @@ export class PinBridgeSession {
         }
 
         // Oda 2 kişiyle kilitlendikten sonra gelen kimliği doğrulanmış probe sinyali:
-        if (!rawProbeBytes || rawProbeBytes.length < 24) return;
-        try {
-          const probe = await decryptHandshakePacket(rawProbeBytes, compositeSecret);
-          const probePid = String(probe?.pid || '');
-          if (probe && probe.type === 'join-probe' && probePid === this.lockedPeerParticipantId) {
-            await this._publishSeatGrant(
-              topics,
-              this.lockedPeerParticipantId,
-              this.lockedPeerEcdhPub
-            );
-            return;
-          }
-          if (
-            probe &&
-            probe.type === 'join-probe' &&
-            probePid &&
-            probePid !== this.lockedPeerParticipantId &&
-            probePid !== this.hostParticipantId
-          ) {
-            await this._publishLockedRejection(topics, probePid);
-            await this._publishSeatGrant(
-              topics,
-              this.lockedPeerParticipantId,
-              this.lockedPeerEcdhPub
-            );
-            this._emitIntrusionAlert(
-              'Üçüncü bir kişi aynı Oda Kodu ve Parola ile odaya katılmaya çalıştı. Erişim engellendi.'
-            );
-          }
-        } catch {
-          // Anahtarı doğrulayamayan yabancı trafik yoksayılır
+        const probePid = String(probe.pid || '');
+        if (probePid === this.lockedPeerParticipantId) {
+          await this._publishSeatGrant(
+            topics,
+            this.lockedPeerParticipantId,
+            this.lockedPeerEcdhPub
+          );
+          return;
+        }
+        if (
+          probePid &&
+          probePid !== this.lockedPeerParticipantId &&
+          probePid !== this.hostParticipantId
+        ) {
+          await this._publishLockedRejection(topics, probePid);
+          await this._publishSeatGrant(
+            topics,
+            this.lockedPeerParticipantId,
+            this.lockedPeerEcdhPub
+          );
+          this._emitIntrusionAlert(
+            'Üçüncü bir kişi aynı Oda Kodu ve Parola ile odaya katılmaya çalıştı. Erişim engellendi.'
+          );
         }
       };
 
+      const probeReassembler = createSplitProbeReassembler(handleProbe);
+
       const subPromises = [
         clientA.subscribe(probeTopicA, (payload) => {
-          void handleProbe(payload);
+          if (this.canceled) {
+            probeReassembler.clear();
+            return;
+          }
+          probeReassembler.acceptPart(payload, 1);
         }),
         clientB.subscribe(probeTopicB, (payload) => {
-          void handleProbe(payload);
+          if (this.canceled) {
+            probeReassembler.clear();
+            return;
+          }
+          probeReassembler.acceptPart(payload, 2);
         }),
         clientA.subscribe(answerTopicA, (payloadBytes) => {
           tryProcessAnswerPart(payloadBytes, 1);
@@ -1122,9 +1218,12 @@ export class PinBridgeSession {
               packet.fill(0);
               return;
             }
-            clientA.publish(candidate.probeTopicA, packet, { retain: false });
-            clientB.publish(candidate.probeTopicB, packet, { retain: false });
+            const { partA, partB } = splitPacketXor(packet);
             packet.fill(0);
+            clientA.publish(candidate.probeTopicA, partA, { retain: false });
+            clientB.publish(candidate.probeTopicB, partB, { retain: false });
+            partA.fill(0);
+            partB.fill(0);
           } catch {
             // probe şifreleme başarısızsa sonraki adıma geç
           }

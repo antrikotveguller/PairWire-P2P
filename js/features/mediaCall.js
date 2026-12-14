@@ -263,51 +263,68 @@ export class MediaCallFeature {
   }
 
   async _acquireNativeDisplayStream() {
-    const constraints = { video: { cursor: 'always' }, audio: false };
+    const constraintVariants = [
+      { video: { cursor: 'always' }, audio: false },
+      { video: true, audio: false },
+    ];
     const startedAt = performance.now();
 
-    try {
-      if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
-        return {
-          status: 'ok',
-          stream: await navigator.mediaDevices.getDisplayMedia(constraints),
-        };
-      }
+    for (let i = 0; i < constraintVariants.length; i += 1) {
+      const constraints = constraintVariants[i];
+      try {
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+          return {
+            status: 'ok',
+            stream: await navigator.mediaDevices.getDisplayMedia(constraints),
+          };
+        }
 
-      if (typeof navigator.getDisplayMedia === 'function') {
-        return {
-          status: 'ok',
-          stream: await navigator.getDisplayMedia(constraints),
-        };
-      }
+        if (typeof navigator.getDisplayMedia === 'function') {
+          return {
+            status: 'ok',
+            stream: await navigator.getDisplayMedia(constraints),
+          };
+        }
 
-      return { status: 'unsupported', stream: null };
-    } catch (error) {
-      const elapsedMs = performance.now() - startedAt;
-      const errName = error?.name || '';
-      const errMsg = error?.message || '';
+        return { status: 'unsupported', stream: null };
+      } catch (error) {
+        const elapsedMs = performance.now() - startedAt;
+        const errName = error?.name || '';
+        const errMsg = error?.message || '';
 
-      const isPolicyOrUnsupported =
-        errName === 'NotSupportedError' ||
-        errName === 'TypeError' ||
-        errName === 'NotFoundError' ||
-        errName === 'SecurityError' ||
-        /policy|disallowed|feature|iframe|support/i.test(errMsg) ||
-        (errName === 'NotAllowedError' && elapsedMs < 150);
+        const isConstraintMismatch =
+          i === 0 && (errName === 'OverconstrainedError' || errName === 'TypeError');
+        if (isConstraintMismatch) {
+          continue;
+        }
 
-      if (isPolicyOrUnsupported) {
+        const isPolicyOrUnsupported =
+          errName === 'NotSupportedError' ||
+          errName === 'TypeError' ||
+          errName === 'NotFoundError' ||
+          errName === 'SecurityError' ||
+          /policy|disallowed|feature|iframe|support/i.test(errMsg) ||
+          (errName === 'NotAllowedError' && elapsedMs < 150);
+
+        if (isPolicyOrUnsupported) {
+          return { status: 'unsupported', stream: null };
+        }
+
+        if (errName === 'AbortError' || errName === 'NotAllowedError') {
+          return { status: 'canceled', stream: null };
+        }
+
         return { status: 'unsupported', stream: null };
       }
-
-      if (errName === 'AbortError' || errName === 'NotAllowedError') {
-        return { status: 'canceled', stream: null };
-      }
-
-      return { status: 'unsupported', stream: null };
     }
+
+    return { status: 'unsupported', stream: null };
   }
 
   async startVirtualScreenShare(videoSender, canvasEl) {
+    if (!videoSender) {
+      throw new Error('Ekran paylaşımı için aktif P2P video gönderici bulunamadı.');
+    }
     if (!canvasEl) {
       throw new Error('Sanal ekran tahtası bulunamadı.');
     }
@@ -319,16 +336,51 @@ export class MediaCallFeature {
       throw new Error('Tarayıcınız sanal ekran akışını (captureStream) desteklemiyor.');
     }
 
-    const virtualStream = captureFn.call(canvasEl, 30);
-    const virtualTrack = virtualStream.getVideoTracks()[0];
-
-    if (!virtualTrack) {
-      virtualStream.getTracks().forEach((t) => t.stop());
-      throw new Error('Sanal ekran video akışı başlatılamadı.');
+    // Tuval display:none iken captureStream kare üretmez; akış yakalanmadan önce paneli görünür yap ve çiz
+    if (typeof this.callbacks.onPrepareVirtualScreen === 'function') {
+      this.callbacks.onPrepareVirtualScreen();
+    } else if (typeof this.callbacks.onScreenShareChange === 'function') {
+      this.callbacks.onScreenShareChange(true, true);
     }
 
-    await videoSender.replaceTrack(virtualTrack);
-    await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), videoSender);
+    let virtualStream = null;
+    try {
+      virtualStream = captureFn.call(canvasEl, 30);
+      const virtualTrack = virtualStream.getVideoTracks()[0];
+
+      if (!virtualTrack) {
+        virtualStream.getTracks().forEach((t) => t.stop());
+        throw new Error('Sanal ekran video akışı başlatılamadı.');
+      }
+
+      virtualTrack.enabled = true;
+      try {
+        if ('contentHint' in virtualTrack) {
+          virtualTrack.contentHint = 'detail';
+        }
+      } catch {
+        // contentHint salt okunursa yoksay
+      }
+
+      await videoSender.replaceTrack(virtualTrack);
+      await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), videoSender);
+      if (typeof virtualTrack.requestFrame === 'function') {
+        try {
+          virtualTrack.requestFrame();
+        } catch {
+          // ignore
+        }
+      }
+    } catch (error) {
+      if (virtualStream) {
+        virtualStream.getTracks().forEach((t) => t.stop());
+      }
+      if (typeof this.callbacks.onScreenShareChange === 'function') {
+        this.callbacks.onScreenShareChange(false, false);
+      }
+      throw error;
+    }
+
     this.screenStream = virtualStream;
     this.isScreenSharing = true;
     this.isVirtualScreen = true;
@@ -365,7 +417,14 @@ export class MediaCallFeature {
       return { active: false, virtual: false, canceled: true };
     }
 
-    const nativeResult = await this._acquireNativeDisplayStream();
+    let nativeResult;
+    try {
+      this.hardwareGate?.setAcquiringMedia(true);
+      nativeResult = await this._acquireNativeDisplayStream();
+    } finally {
+      this.hardwareGate?.setAcquiringMedia(false);
+    }
+
     if (nativeResult.status === 'canceled') {
       return { active: false, virtual: false, canceled: true };
     }
@@ -378,9 +437,10 @@ export class MediaCallFeature {
     if (this.hardwareGate) {
       const gateResult = await this.hardwareGate.quarantineAndConfirm(screenStream, {
         scopeLabel: 'EKRAN YAKALAMA',
-        forcePrompt: true,
+        forcePrompt: !this.hardwareGate.isSessionConfirmed(),
       });
       if (!gateResult.approved) {
+        screenStream.getTracks().forEach((t) => t.stop());
         return {
           active: false,
           virtual: false,
@@ -391,9 +451,18 @@ export class MediaCallFeature {
     }
 
     const screenTrack = screenStream.getVideoTracks()[0];
-    if (!screenTrack) {
+    if (!screenTrack || screenTrack.readyState === 'ended') {
       screenStream.getTracks().forEach((t) => t.stop());
       return this.startVirtualScreenShare(videoSender, canvasEl);
+    }
+
+    screenTrack.enabled = true;
+    try {
+      if ('contentHint' in screenTrack) {
+        screenTrack.contentHint = 'detail';
+      }
+    } catch {
+      // contentHint desteklenmiyorsa yoksay
     }
 
     await videoSender.replaceTrack(screenTrack);

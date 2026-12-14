@@ -99,6 +99,7 @@ export class SecureVirtualKeyboard {
     this._onDocumentPointerDown = this._handleDocumentPointerDown.bind(this);
     this._onWindowKeyDown = this._handleWindowKeyDown.bind(this);
     this._onWindowResize = this._handleWindowResize.bind(this);
+    this._onFullscreenChange = this._syncHostMount.bind(this);
     this._onDragMove = this._handleDragMove.bind(this);
     this._onDragEnd = this._handleDragEnd.bind(this);
 
@@ -298,6 +299,25 @@ export class SecureVirtualKeyboard {
     this.rootEl.style.top = '';
   }
 
+  _getHostMount() {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
+    if (fsEl && fsEl instanceof Element) {
+      return fsEl;
+    }
+    return this.mountEl;
+  }
+
+  _syncHostMount() {
+    if (!this.rootEl) return;
+    const targetHost = this.visible ? this._getHostMount() : this.mountEl;
+    if (targetHost && this.rootEl.parentNode !== targetHost) {
+      targetHost.appendChild(this.rootEl);
+    }
+    if (this.visible && this.customPosition) {
+      this._applyClampedPosition(this.customPosition.left, this.customPosition.top);
+    }
+  }
+
   _handleWindowResize() {
     if (this.visible && this.customPosition) {
       this._applyClampedPosition(this.customPosition.left, this.customPosition.top);
@@ -399,6 +419,8 @@ export class SecureVirtualKeyboard {
     window.addEventListener('pointercancel', this._onDragEnd);
     window.addEventListener('blur', this._onDragEnd);
     window.addEventListener('resize', this._onWindowResize);
+    document.addEventListener('fullscreenchange', this._onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', this._onFullscreenChange);
 
     document.addEventListener('pointerdown', this._onDocumentPointerDown, true);
     window.addEventListener('keydown', this._onWindowKeyDown, true);
@@ -648,6 +670,7 @@ export class SecureVirtualKeyboard {
 
     const wasVisible = this.visible;
     this.visible = true;
+    this._syncHostMount();
     this.antiKeylogger?.setVirtualKeyboardOpen(true);
     this.rootEl.classList.remove('hidden');
     document.body.classList.add('has-secure-keyboard');
@@ -662,7 +685,13 @@ export class SecureVirtualKeyboard {
       this.onVisibilityChange(true, inputEl);
     }
 
-    if (!this.customPosition) {
+    const inStageFullscreen = Boolean(
+      document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        this.activeTargetEl.closest?.('.is-pseudo-fullscreen')
+    );
+
+    if (!this.customPosition && !inStageFullscreen) {
       window.requestAnimationFrame(() => {
         if (!this.activeTargetEl || !this.visible) return;
         if (typeof this.activeTargetEl.scrollIntoView === 'function') {
@@ -689,6 +718,9 @@ export class SecureVirtualKeyboard {
     this.activeTargetEl = null;
     this.rootEl.classList.remove('is-dragging');
     this.rootEl.classList.add('hidden');
+    if (this.mountEl && this.rootEl.parentNode !== this.mountEl) {
+      this.mountEl.appendChild(this.rootEl);
+    }
     document.body.classList.remove('has-secure-keyboard');
     this.antiKeylogger?.setVirtualKeyboardOpen(false);
     this.antiKeylogger?.clearActiveField();
@@ -708,6 +740,8 @@ export class SecureVirtualKeyboard {
     window.removeEventListener('pointercancel', this._onDragEnd);
     window.removeEventListener('blur', this._onDragEnd);
     window.removeEventListener('resize', this._onWindowResize);
+    document.removeEventListener('fullscreenchange', this._onFullscreenChange);
+    document.removeEventListener('webkitfullscreenchange', this._onFullscreenChange);
     document.removeEventListener('pointerdown', this._onDocumentPointerDown, true);
     window.removeEventListener('keydown', this._onWindowKeyDown, true);
     if (this.rootEl && this.rootEl.parentNode) {

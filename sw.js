@@ -1,4 +1,4 @@
-const SHELL_CACHE_NAME = 'pairwire-shell-v20';
+const SHELL_CACHE_NAME = 'pairwire-shell-v27';
 
 const APP_SHELL_FILES = [
   '',

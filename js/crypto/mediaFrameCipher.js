@@ -59,6 +59,8 @@ export class MediaFrameCipher {
   constructor() {
     this.aesKey = null;
     this.rawKeyBytes = null;
+    this.prevAesKey = null;
+    this.prevRawKeyBytes = null;
     this.senderSalt = getCrypto().getRandomValues(new Uint8Array(SENDER_SALT_LENGTH));
     this.sendCounter = 0n;
     this.seenCountersBySender = new Map();
@@ -83,9 +85,12 @@ export class MediaFrameCipher {
       ['encrypt', 'decrypt']
     );
 
-    if (this.rawKeyBytes) {
-      zeroizeMediaBytes(this.rawKeyBytes);
+    if (this.prevRawKeyBytes) {
+      zeroizeMediaBytes(this.prevRawKeyBytes);
     }
+    this.prevRawKeyBytes = this.rawKeyBytes;
+    this.prevAesKey = this.aesKey;
+
     this.rawKeyBytes = nextRaw;
     this.aesKey = nextAesKey;
     this.senderSalt = cryptoObj.getRandomValues(new Uint8Array(SENDER_SALT_LENGTH));
@@ -242,43 +247,47 @@ export class MediaFrameCipher {
     }
 
     let lastError = null;
-    for (const headerLen of candidateHeaderLens) {
-      if (headerLen < 0 || headerLen > ivStart - GCM_TAG_LENGTH) continue;
-      const unencryptedHeader = input.subarray(0, headerLen);
-      const cipherBody = input.subarray(headerLen, ivStart);
-      const aad = MediaFrameCipher._buildAad(unencryptedHeader, iv, mediaKind);
+    const keysToTry = this.prevAesKey ? [this.aesKey, this.prevAesKey] : [this.aesKey];
+    for (const candidateKey of keysToTry) {
+      if (!candidateKey) continue;
+      for (const headerLen of candidateHeaderLens) {
+        if (headerLen < 0 || headerLen > ivStart - GCM_TAG_LENGTH) continue;
+        const unencryptedHeader = input.subarray(0, headerLen);
+        const cipherBody = input.subarray(headerLen, ivStart);
+        const aad = MediaFrameCipher._buildAad(unencryptedHeader, iv, mediaKind);
 
-      try {
-        const plainBuf = await cryptoObj.subtle.decrypt(
-          {
-            name: 'AES-GCM',
-            iv,
-            additionalData: aad,
-          },
-          this.aesKey,
-          cipherBody
-        );
-        const plainBody = new Uint8Array(plainBuf);
+        try {
+          const plainBuf = await cryptoObj.subtle.decrypt(
+            {
+              name: 'AES-GCM',
+              iv,
+              additionalData: aad,
+            },
+            candidateKey,
+            cipherBody
+          );
+          const plainBody = new Uint8Array(plainBuf);
 
-        if (replayGuard) {
-          let seenSet = this.seenCountersBySender.get(senderHex);
-          if (!seenSet) {
-            seenSet = new Set();
-            this.seenCountersBySender.set(senderHex, seenSet);
+          if (replayGuard) {
+            let seenSet = this.seenCountersBySender.get(senderHex);
+            if (!seenSet) {
+              seenSet = new Set();
+              this.seenCountersBySender.set(senderHex, seenSet);
+            }
+            seenSet.add(counter);
+            if (seenSet.size > 4096) {
+              const first = seenSet.values().next().value;
+              seenSet.delete(first);
+            }
           }
-          seenSet.add(counter);
-          if (seenSet.size > 4096) {
-            const first = seenSet.values().next().value;
-            seenSet.delete(first);
-          }
+
+          const out = new Uint8Array(headerLen + plainBody.byteLength);
+          out.set(unencryptedHeader, 0);
+          out.set(plainBody, headerLen);
+          return out;
+        } catch (err) {
+          lastError = err;
         }
-
-        const out = new Uint8Array(headerLen + plainBody.byteLength);
-        out.set(unencryptedHeader, 0);
-        out.set(plainBody, headerLen);
-        return out;
-      } catch (err) {
-        lastError = err;
       }
     }
 
@@ -290,7 +299,12 @@ export class MediaFrameCipher {
       zeroizeMediaBytes(this.rawKeyBytes);
       this.rawKeyBytes = null;
     }
+    if (this.prevRawKeyBytes) {
+      zeroizeMediaBytes(this.prevRawKeyBytes);
+      this.prevRawKeyBytes = null;
+    }
     this.aesKey = null;
+    this.prevAesKey = null;
     this.sendCounter = 0n;
     this.seenCountersBySender.clear();
   }

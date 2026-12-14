@@ -78,72 +78,81 @@ export class VoiceScramblerController {
   }
 
   async _ensureAudioPipeline(rawAudioTrack) {
-    this.destroy({ keepProfile: true });
+    this._teardownAudioGraph({ stopRawTrack: false });
     this.rawAudioTrack = rawAudioTrack;
     this.rawStream = new MediaStream([rawAudioTrack]);
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
-      // Web Audio API yoksa ham izi geri döndür
       this.processedTrack = rawAudioTrack;
       return rawAudioTrack;
     }
 
-    const ctx = new AudioCtx({ latencyHint: 'interactive' });
-    this.audioContext = ctx;
-    if (ctx.state === 'suspended') {
-      try {
-        await ctx.resume();
-      } catch {
-        // Kullanıcı etkileşimi sonrası devam eder
+    try {
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.audioContext = ctx;
+      if (ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch {
+          // Kullanıcı etkileşimi sonrası devam eder
+        }
       }
-    }
 
-    this.sourceNode = ctx.createMediaStreamSource(this.rawStream);
-    this.filterNode = ctx.createBiquadFilter();
-    this.dryGainNode = ctx.createGain();
-    this.wetGainNode = ctx.createGain();
-    this.destinationNode = ctx.createMediaStreamDestination();
-
-    let workletReady = false;
-    if (ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function') {
-      try {
-        await ctx.audioWorklet.addModule('./js/features/pitchShifterWorklet.js');
-        const workletNode = new AudioWorkletNode(ctx, 'granular-pitch-shifter', {
-          numberOfInputs: 1,
-          numberOfOutputs: 1,
-          outputChannelCount: [1],
-        });
-        this.shifterNode = workletNode;
-        this.usingFallbackProcessor = false;
-        workletReady = true;
-      } catch {
-        workletReady = false;
+      if (ctx.state === 'suspended') {
+        this._teardownAudioGraph({ stopRawTrack: false });
+        this.processedTrack = rawAudioTrack;
+        return rawAudioTrack;
       }
-    }
 
-    if (!workletReady) {
-      this.shifterNode = this._createFallbackScriptProcessor(ctx);
-      this.usingFallbackProcessor = true;
-    }
+      this.sourceNode = ctx.createMediaStreamSource(this.rawStream);
+      this.filterNode = ctx.createBiquadFilter();
+      this.dryGainNode = ctx.createGain();
+      this.wetGainNode = ctx.createGain();
+      this.destinationNode = ctx.createMediaStreamDestination();
 
-    // Kuru (NORMAL) yol
-    this.sourceNode.connect(this.dryGainNode);
-    this.dryGainNode.connect(this.destinationNode);
+      let workletReady = false;
+      if (ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function') {
+        try {
+          await ctx.audioWorklet.addModule('./js/features/pitchShifterWorklet.js');
+          const workletNode = new AudioWorkletNode(ctx, 'granular-pitch-shifter', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          this.shifterNode = workletNode;
+          this.usingFallbackProcessor = false;
+          workletReady = true;
+        } catch {
+          workletReady = false;
+        }
+      }
 
-    // Islak (Maskelenmiş) yol: Source -> Pitch Shifter -> BiquadFilter -> WetGain -> Destination
-    this.sourceNode.connect(this.shifterNode);
-    this.shifterNode.connect(this.filterNode);
-    this.filterNode.connect(this.wetGainNode);
-    this.wetGainNode.connect(this.destinationNode);
+      if (!workletReady) {
+        this.shifterNode = this._createFallbackScriptProcessor(ctx);
+        this.usingFallbackProcessor = true;
+      }
 
-    this._applyProfileToGraph(this.activeProfile);
+      // Kuru (NORMAL) yol
+      this.sourceNode.connect(this.dryGainNode);
+      this.dryGainNode.connect(this.destinationNode);
 
-    const outTrack = this.destinationNode.stream.getAudioTracks()[0] || null;
-    if (outTrack) {
-      outTrack.enabled = !this.isMuted;
-      this.processedTrack = outTrack;
-      return outTrack;
+      // Islak (Maskelenmiş) yol: Source -> Pitch Shifter -> BiquadFilter -> WetGain -> Destination
+      this.sourceNode.connect(this.shifterNode);
+      this.shifterNode.connect(this.filterNode);
+      this.filterNode.connect(this.wetGainNode);
+      this.wetGainNode.connect(this.destinationNode);
+
+      this._applyProfileToGraph(this.activeProfile);
+
+      const outTrack = this.destinationNode.stream.getAudioTracks()[0] || null;
+      if (outTrack) {
+        outTrack.enabled = !this.isMuted;
+        this.processedTrack = outTrack;
+        return outTrack;
+      }
+    } catch {
+      this._teardownAudioGraph({ stopRawTrack: false });
     }
 
     this.processedTrack = rawAudioTrack;
@@ -247,7 +256,18 @@ export class VoiceScramblerController {
 
   async attachAudioTrack(rawAudioTrack, audioSender = null) {
     if (!rawAudioTrack) return null;
-    const outTrack = await this._ensureAudioPipeline(rawAudioTrack);
+    this._teardownAudioGraph({ stopRawTrack: false });
+    this.rawAudioTrack = rawAudioTrack;
+    this.rawStream = new MediaStream([rawAudioTrack]);
+
+    let outTrack = rawAudioTrack;
+    if (this.activeProfile !== VOICE_PROFILES.NORMAL) {
+      outTrack = await this._ensureAudioPipeline(rawAudioTrack);
+    } else {
+      rawAudioTrack.enabled = !this.isMuted;
+      this.processedTrack = rawAudioTrack;
+    }
+
     if (audioSender && outTrack) {
       await audioSender.replaceTrack(outTrack);
     }
@@ -258,7 +278,25 @@ export class VoiceScramblerController {
     const key = VOICE_PROFILES[profile] ? profile : VOICE_PROFILES.NORMAL;
     this.activeProfile = key;
 
-    if (this.audioContext && this.audioContext.state === 'suspended') {
+    if (key === VOICE_PROFILES.NORMAL) {
+      this._teardownAudioGraph({ stopRawTrack: false });
+      if (this.rawAudioTrack) {
+        this.rawAudioTrack.enabled = !this.isMuted;
+        this.processedTrack = this.rawAudioTrack;
+        if (audioSender && audioSender.track !== this.rawAudioTrack) {
+          try {
+            await audioSender.replaceTrack(this.rawAudioTrack);
+          } catch {
+            // Gönderici kapalıysa sessizce yoksay
+          }
+        }
+      }
+      return key;
+    }
+
+    if (!this.audioContext && this.rawAudioTrack) {
+      await this._ensureAudioPipeline(this.rawAudioTrack);
+    } else if (this.audioContext && this.audioContext.state === 'suspended') {
       try {
         await this.audioContext.resume();
       } catch {
@@ -291,7 +329,7 @@ export class VoiceScramblerController {
     }
   }
 
-  destroy({ keepProfile = false } = {}) {
+  _teardownAudioGraph({ stopRawTrack = false } = {}) {
     if (this.shifterNode) {
       try {
         if (this.shifterNode.port) {
@@ -336,9 +374,11 @@ export class VoiceScramblerController {
         // ignore
       }
     }
-    this.processedTrack = null;
-    this.rawAudioTrack = null;
-    this.rawStream = null;
+    this.processedTrack = stopRawTrack ? null : this.rawAudioTrack;
+    if (stopRawTrack) {
+      this.rawAudioTrack = null;
+      this.rawStream = null;
+    }
     this.usingFallbackProcessor = false;
 
     if (this.audioContext) {
@@ -352,6 +392,10 @@ export class VoiceScramblerController {
         // ignore close error
       }
     }
+  }
+
+  destroy({ keepProfile = false } = {}) {
+    this._teardownAudioGraph({ stopRawTrack: true });
 
     if (!keepProfile) {
       this.activeProfile = VOICE_PROFILES.NORMAL;

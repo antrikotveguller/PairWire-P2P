@@ -230,7 +230,16 @@ const mediaCall = new MediaCallFeature({
     ui.setRemoteVideoStream(stream, meta);
     syncMediaButtonStates();
   },
+  onPrepareVirtualScreen: () => {
+    ui.showVideoSection(true);
+    ui.setVirtualBoardVisible(true);
+  },
   onScreenShareChange: (isSharing, isVirtual) => {
+    if (isSharing) {
+      ui.showVideoSection(true);
+    } else if (!mediaCall.localStream && !hasActiveRemoteMedia) {
+      ui.showVideoSection(false);
+    }
     ui.setVirtualBoardVisible(Boolean(isSharing && isVirtual));
     syncMediaButtonStates();
   },
@@ -418,6 +427,13 @@ const antiCapture = new AntiCaptureShield({
   isCurtainEnabled: () => {
     if (decoyMode && decoyMode.isActive()) return false;
     if (document.querySelector('.pw-boot-overlay')) return false;
+    if (hardwareGate?.isAcquiringMedia) return false;
+    if (ui.el.cmdPermissionModal && !ui.el.cmdPermissionModal.classList.contains('hidden')) {
+      return false;
+    }
+    if (ui.el.cmdHardwareGateModal && !ui.el.cmdHardwareGateModal.classList.contains('hidden')) {
+      return false;
+    }
     if (ui.el.legalConsentModal && !ui.el.legalConsentModal.classList.contains('hidden')) {
       return false;
     }
@@ -468,7 +484,7 @@ const antiKeylogger = new AntiKeyloggerGuard({
       generatedHostPinAutoCopied = false;
       ui.setPinAutoCopyHint(false);
     }
-    if (inputEl === ui.el.chatInput) {
+    if (inputEl === ui.el.chatInput || inputEl === ui.el.stageChatInput) {
       if (meta && meta.charCount > 0) {
         chatFeature.notifyTyping();
       } else {
@@ -586,6 +602,18 @@ antiKeylogger.registerField(ui.el.chatInput, {
   onSubmit: () => ui.el.chatForm.requestSubmit(),
 });
 
+if (ui.el.stageChatInput) {
+  antiKeylogger.registerField(ui.el.stageChatInput, {
+    label: 'CANLI SOHBET',
+    displayMode: 'mask',
+    revealInNativeMode: true,
+    maxLength: 2048,
+    allowSpace: true,
+    allowPaste: true,
+    onSubmit: () => ui.el.stageChatForm?.requestSubmit(),
+  });
+}
+
 antiKeylogger.registerField(ui.el.autoLockPasswordInput, {
   label: 'OTURUM KİLİDİ PAROLASI',
   displayMode: 'mask',
@@ -610,6 +638,11 @@ ui.setVirtualOnlyLockState(antiKeylogger.isVirtualOnlyLocked());
 ui.setKeyboardLayoutState(secureKeyboard.getLayoutMode());
 ui.setParanoidState(secureKeyboard.isParanoidShuffle());
 ui.setKeyboardToggleActive(false, null);
+ui.setSessionDestroyVisible(false);
+ui.setIsVirtualKeyboardLocked(() => antiKeylogger.isVirtualOnlyLocked());
+ui.setOnVideoFullscreenChange(() => {
+  antiCapture.markFullscreenTransition();
+});
 ui.setOnLanguageChange(() => {
   secureKeyboard?.refreshTranslations();
   antiCapture?.refreshTranslations?.();
@@ -677,6 +710,12 @@ function toggleKeyboardForField(targetEl) {
 if (ui.el.chatKeyboardBtn) {
   ui.el.chatKeyboardBtn.addEventListener('click', () => {
     toggleKeyboardForField(ui.el.chatInput);
+  });
+}
+
+if (ui.el.stageChatKeyboardBtn) {
+  ui.el.stageChatKeyboardBtn.addEventListener('click', () => {
+    toggleKeyboardForField(ui.el.stageChatInput);
   });
 }
 
@@ -754,6 +793,7 @@ function completeTunnelConnection() {
 
   ui.setConnectionStatus('connected', t('statusConnected'));
   ui.setMediaE2eeStatus(peerManager.getMediaE2eeStatus());
+  ui.setSessionDestroyVisible(true);
   ui.enterCommunicationMode();
   ui.showAccessGrantedBanner();
   antiCapture.setSessionId(activeSessionCode || currentRoomCode);
@@ -860,11 +900,20 @@ function destroySession(alertMessage = '', alertLevel = 'info', silent = false) 
   burnKeyHashes(sessionKeyHashes);
   sessionKeyHashes.clear();
 
+  void ui.exitVideoFullscreen();
+  ui.setSessionDestroyVisible(false);
+
   antiCapture.stopWatermarkLoop();
   antiCapture.clearAutoLockState();
+  antiCapture.clearCurtain();
+  antiCapture.setSessionId('BEKLENIYOR');
   biometricLock.clearCredential();
   secureKeyboard.hide();
   antiKeylogger.clearAll();
+  lastJoinFieldEl = null;
+  generatedHostPinActive = false;
+  generatedHostPinAutoCopied = false;
+  isProgrammaticPinSet = false;
   stegoCarrierFile = null;
   stegoSecretFile = null;
 
@@ -894,6 +943,19 @@ function destroySession(alertMessage = '', alertLevel = 'info', silent = false) 
   ui.resetAll();
   refreshHostRoomCode();
   populateAutoRandomPassphrase();
+
+  try {
+    if (
+      typeof document.hasFocus === 'function' &&
+      document.hasFocus() &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      void navigator.clipboard.writeText('').catch(() => {});
+    }
+  } catch {
+    // Pano erişimi kısıtlıysa sessizce yoksay
+  }
 
   if (!silent && alertMessage) {
     ui.showAlert(alertMessage, alertLevel);
@@ -1097,6 +1159,7 @@ ui.el.pinHostForm.addEventListener('submit', async (event) => {
   hasActiveRemoteMedia = false;
 
   ui.setPinHostBusy(true, t('stagePreparingOffer'));
+  ui.setSessionDestroyVisible(true);
   ui.setPinCountdownSeconds(180);
   ui.setConnectionStatus('gathering', t('statusGathering'));
 
@@ -1205,14 +1268,23 @@ ui.el.pinHostForm.addEventListener('submit', async (event) => {
     const wasCanceled = (bridge.canceled || error?.isCanceled) && !peerConnectedOnce;
     const isGateCut = Boolean(error?.isHardwareGateCut);
     closePinBridgeImmediately();
+    burnKeyHashes(sessionKeyHashes);
+    sessionKeyHashes.clear();
     ecdhRatchet.zeroize();
     sessionCipher.destroy();
     antiCapture.clearAutoLockState();
+    antiCapture.clearCurtain();
+    antiCapture.setSessionId('BEKLENIYOR');
     mediaCall.stopLocalMedia();
     hardwareGate.resetSessionGate();
     peerManager.close();
     ui.clearSasFingerprint();
+    ui.setSessionDestroyVisible(false);
     pendingIntrusionReason = '';
+    deferredMediaStartedForSession = false;
+    hasActiveRemoteMedia = false;
+    activeSessionMode = 'data-only';
+    localParticipantId = '';
     activeSessionCode = '';
     refreshHostRoomCode();
 
@@ -1234,13 +1306,23 @@ ui.el.pinHostForm.addEventListener('submit', async (event) => {
 // Oda Kur İptal
 ui.el.pinHostCancelBtn.addEventListener('click', () => {
   closePinBridgeImmediately();
+  burnKeyHashes(sessionKeyHashes);
+  sessionKeyHashes.clear();
   ecdhRatchet.zeroize();
   sessionCipher.destroy();
   antiCapture.clearAutoLockState();
+  antiCapture.clearCurtain();
+  antiCapture.setSessionId('BEKLENIYOR');
   mediaCall.stopLocalMedia();
   hardwareGate.resetSessionGate();
   peerManager.close();
   ui.clearSasFingerprint();
+  ui.setSessionDestroyVisible(false);
+  pendingIntrusionReason = '';
+  deferredMediaStartedForSession = false;
+  hasActiveRemoteMedia = false;
+  activeSessionMode = 'data-only';
+  localParticipantId = '';
   activeSessionCode = '';
   refreshHostRoomCode();
   ui.setPinHostBusy(false);
@@ -1289,6 +1371,7 @@ ui.el.pinJoinForm.addEventListener('submit', async (event) => {
   hasActiveRemoteMedia = false;
 
   ui.setPinJoinBusy(true, t('statusSearchingRoom'));
+  ui.setSessionDestroyVisible(true);
   ui.setConnectionStatus('gathering', t('statusSearchingRoom'));
 
   const bridge = new PinBridgeSession();
@@ -1367,14 +1450,22 @@ ui.el.pinJoinForm.addEventListener('submit', async (event) => {
     const isRoomLocked = Boolean(error?.isRoomLocked);
     joinSeatAuthorized = true;
     pendingIntrusionReason = '';
+    deferredMediaStartedForSession = false;
+    hasActiveRemoteMedia = false;
+    activeSessionMode = 'data-only';
     closePinBridgeImmediately();
+    burnKeyHashes(sessionKeyHashes);
+    sessionKeyHashes.clear();
     ecdhRatchet.zeroize();
     sessionCipher.destroy();
     antiCapture.clearAutoLockState();
+    antiCapture.clearCurtain();
+    antiCapture.setSessionId('BEKLENIYOR');
     mediaCall.stopLocalMedia();
     hardwareGate.resetSessionGate();
     peerManager.close();
     ui.clearSasFingerprint();
+    ui.setSessionDestroyVisible(false);
     localParticipantId = '';
     activeSessionCode = '';
 
@@ -1398,14 +1489,23 @@ ui.el.pinJoinForm.addEventListener('submit', async (event) => {
 ui.el.pinJoinCancelBtn.addEventListener('click', () => {
   joinSeatAuthorized = true;
   pendingIntrusionReason = '';
+  deferredMediaStartedForSession = false;
+  hasActiveRemoteMedia = false;
+  activeSessionMode = 'data-only';
+  localParticipantId = '';
   closePinBridgeImmediately();
+  burnKeyHashes(sessionKeyHashes);
+  sessionKeyHashes.clear();
   ecdhRatchet.zeroize();
   sessionCipher.destroy();
   antiCapture.clearAutoLockState();
+  antiCapture.clearCurtain();
+  antiCapture.setSessionId('BEKLENIYOR');
   mediaCall.stopLocalMedia();
   hardwareGate.resetSessionGate();
   peerManager.close();
   ui.clearSasFingerprint();
+  ui.setSessionDestroyVisible(false);
   activeSessionCode = '';
   ui.setPinJoinBusy(false, '');
   ui.setConnectionStatus('idle', t('statusReady'));
@@ -1470,6 +1570,18 @@ const handleScreenShareToggle = async () => {
 };
 
 ui.el.toggleScreenShareBtn.addEventListener('click', handleScreenShareToggle);
+if (ui.el.enableScreenShareBtn) {
+  ui.el.enableScreenShareBtn.addEventListener('click', handleScreenShareToggle);
+}
+const handleVideoFullscreenToggle = () => {
+  void ui.toggleVideoFullscreen();
+};
+if (ui.el.toggleVideoFullscreenBtn) {
+  ui.el.toggleVideoFullscreenBtn.addEventListener('click', handleVideoFullscreenToggle);
+}
+if (ui.el.videoStageFullscreenBtn) {
+  ui.el.videoStageFullscreenBtn.addEventListener('click', handleVideoFullscreenToggle);
+}
 ui.el.stopVirtualBoardBtn.addEventListener('click', async () => {
   const videoSender = peerManager.getVideoSender();
   await mediaCall.stopScreenShare(videoSender);
@@ -1527,20 +1639,31 @@ if (ui.el.disappearingTimerSelect) {
   });
 }
 
-ui.el.chatForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
+const handleChatSubmit = async (inputEl) => {
   try {
-    const plainText = antiKeylogger.readValue(ui.el.chatInput);
+    const plainText = antiKeylogger.readValue(inputEl);
     const sent = await chatFeature.sendMessage(plainText);
     if (sent) {
-      antiKeylogger.clearField(ui.el.chatInput);
+      antiKeylogger.clearField(inputEl);
       secureKeyboard?.syncFromBuffer();
       secureKeyboard?.hide();
     }
   } catch (error) {
     ui.showAlert(error?.message || 'Mesaj gönderilemedi.', 'error');
   }
+};
+
+ui.el.chatForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  await handleChatSubmit(ui.el.chatInput);
 });
+
+if (ui.el.stageChatForm && ui.el.stageChatInput) {
+  ui.el.stageChatForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    await handleChatSubmit(ui.el.stageChatInput);
+  });
+}
 
 const handleOutgoingFile = (file) => {
   ui.hideAlert();

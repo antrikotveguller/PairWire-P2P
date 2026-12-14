@@ -5,9 +5,17 @@ if (!globalThis.window) {
   globalThis.window = globalThis;
 }
 
+const { EcdhRatchet } = await import('../js/crypto/ecdhRatchet.js');
+const {
+  decryptHandshakePacket,
+  deriveSplitTopics,
+  encryptHandshakePacket,
+  splitPacketXor,
+} = await import('../js/crypto/keyCrypto.js');
+const { SessionCipher } = await import('../js/crypto/sessionCipher.js');
 const { BandwidthManager, LOW_DATA_VIDEO_PARAMS } = await import('../js/features/bandwidthManager.js');
 const { ChatFeature } = await import('../js/features/chat.js');
-const { evaluateRoomSeatDecision } = await import('../js/webrtc/pinBridge.js');
+const { createSplitProbeReassembler, evaluateRoomSeatDecision } = await import('../js/webrtc/pinBridge.js');
 
 test('evaluateRoomSeatDecision enforces strict 2-person seat grant and blocks 3rd parties', () => {
   assert.deepEqual(
@@ -163,4 +171,107 @@ test('splitPacketXor + parseSplitPart + reconstructPacketXor roundtrips signalin
   assert.equal(parsedB.splitIdHex, splitIdHex);
   const restoredBytes = reconstructPacketXor(parsedA.body, parsedB.body);
   assert.equal(new TextDecoder().decode(restoredBytes), payload);
+});
+
+test('createSplitProbeReassembler reconstructs XOR-split join-probe packets across both relays', async () => {
+  const topics = await deriveSplitTopics('K7M9', 'parola123', 1000);
+  const { packet } = await encryptHandshakePacket(
+    { type: 'join-probe', pid: 'guest-probe-1', answered: false, ts: 123456 },
+    topics.compositeSecret
+  );
+  const { partA, partB } = splitPacketXor(packet);
+  packet.fill(0);
+
+  let decoded = null;
+  const reassembler = createSplitProbeReassembler(async (reconstructed) => {
+    decoded = await decryptHandshakePacket(reconstructed, topics.compositeSecret);
+  });
+
+  reassembler.acceptPart(partA, 1);
+  assert.equal(decoded, null);
+  reassembler.acceptPart(partB, 2);
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.ok(decoded);
+  assert.equal(decoded.type, 'join-probe');
+  assert.equal(decoded.pid, 'guest-probe-1');
+  reassembler.clear();
+});
+
+test('ChatFeature concurrent ratchet triggers stay synchronized across both peers without rootKey desync', async () => {
+  const aliceRatchet = new EcdhRatchet();
+  const bobRatchet = new EcdhRatchet();
+  const alicePub = await aliceRatchet.createEphemeralKeyPair();
+  const bobPub = await bobRatchet.createEphemeralKeyPair();
+
+  const aliceShared = await aliceRatchet.deriveSharedAesKey(bobPub);
+  const bobShared = await bobRatchet.deriveSharedAesKey(alicePub);
+
+  const aliceCipher = new SessionCipher();
+  const bobCipher = new SessionCipher();
+  aliceCipher.setInitialKey(aliceShared.aesKey, aliceShared.chainKeyBytes);
+  bobCipher.setInitialKey(bobShared.aesKey, bobShared.chainKeyBytes);
+
+  const aliceReceived = [];
+  const bobReceived = [];
+  const aliceChat = new ChatFeature({ onMessage: (m) => aliceReceived.push(m) });
+  const bobChat = new ChatFeature({ onMessage: (m) => bobReceived.push(m) });
+
+  aliceChat.setEcdhRatchet(aliceRatchet);
+  aliceChat.setSessionCipher(aliceCipher);
+  aliceChat.setParticipantIdentity('peer-a', 'peer-b');
+
+  bobChat.setEcdhRatchet(bobRatchet);
+  bobChat.setSessionCipher(bobCipher);
+  bobChat.setParticipantIdentity('peer-b', 'peer-a');
+
+  const aliceChan = {
+    readyState: 'open',
+    send(raw) {
+      queueMicrotask(() => {
+        void bobChan.onmessage?.({ data: raw });
+      });
+    },
+    close() {},
+  };
+  const bobChan = {
+    readyState: 'open',
+    send(raw) {
+      queueMicrotask(() => {
+        void aliceChan.onmessage?.({ data: raw });
+      });
+    },
+    close() {},
+  };
+
+  aliceChat.attachChannel(aliceChan);
+  bobChat.attachChannel(bobChan);
+
+  // Simulate both sides triggering key ratchet concurrently
+  await Promise.all([aliceChat._triggerKeyRatchet(), bobChat._triggerKeyRatchet()]);
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.deepEqual(aliceRatchet.getRootKeySnapshot(), bobRatchet.getRootKeySnapshot());
+
+  // Also test collision tie-break when participant IDs are unset and both send ratchet-init concurrently
+  aliceChat.setParticipantIdentity('', '');
+  bobChat.setParticipantIdentity('', '');
+  await Promise.all([aliceChat._triggerKeyRatchet(), bobChat._triggerKeyRatchet()]);
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.deepEqual(aliceRatchet.getRootKeySnapshot(), bobRatchet.getRootKeySnapshot());
+
+  await aliceChat.sendMessage('Alice after concurrent ratchet');
+  await bobChat.sendMessage('Bob after concurrent ratchet');
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(bobReceived.some((m) => m.text === 'Alice after concurrent ratchet'), true);
+  assert.equal(aliceReceived.some((m) => m.text === 'Bob after concurrent ratchet'), true);
+
+  aliceChat.detach();
+  bobChat.detach();
+  aliceRatchet.zeroize();
+  bobRatchet.zeroize();
+  aliceCipher.destroy();
+  bobCipher.destroy();
 });

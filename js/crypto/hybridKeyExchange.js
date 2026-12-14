@@ -28,14 +28,13 @@ function base64ToBytes(base64) {
 }
 
 /**
- * Tarayıcıda X25519 veya yerleşik Post-Kuantum KEM (ileride ML-KEM) desteği
- * varsa bildirir; her koşulda yüksek entropili CSPRNG katkı katmanı ile
+ * Tarayıcıda X25519 desteğini denetler; yüksek entropili 256-bit CSPRNG katkı katmanı ile
  * ECDH P-384 ortak sırrını hibrit HKDF-SHA256 üzerinden güçlendirir.
+ * (Post-Kuantum ML-KEM yalnızca tam kapsülleme/çözme protokolü uygulandığında raporlanır.)
  */
 export async function detectHybridCapabilities() {
   const cryptoObj = ensureWebCrypto();
   let x25519Supported = false;
-  let mlKemSupported = false;
 
   try {
     await cryptoObj.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
@@ -44,26 +43,10 @@ export async function detectHybridCapabilities() {
     x25519Supported = false;
   }
 
-  for (const alg of ['ML-KEM-768', 'ML-KEM-1024']) {
-    try {
-      if (typeof cryptoObj.subtle.encapsulateKey === 'function') {
-        await cryptoObj.subtle.generateKey({ name: alg }, false, ['encapsulateKey', 'decapsulateKey']);
-        mlKemSupported = true;
-        break;
-      }
-    } catch {
-      // Yerleşik tarayıcı PQ KEM henüz mevcut değil
-    }
-  }
-
   return {
-    mode: mlKemSupported
-      ? 'ECDH-P384+ML-KEM-HYBRID'
-      : x25519Supported
-        ? 'ECDH-P384+X25519+CSPRNG-HYBRID'
-        : 'ECDH-P384+CSPRNG-HYBRID',
+    mode: x25519Supported ? 'ECDH-P384+X25519+CSPRNG-HYBRID' : 'ECDH-P384+CSPRNG-HYBRID',
     x25519Supported,
-    mlKemSupported,
+    mlKemSupported: false,
   };
 }
 

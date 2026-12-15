@@ -56,7 +56,12 @@ async function resolveTargetImageMime(file) {
     return null;
   }
 
-  // GIF, SVG, AVIF vb. diğer görsel biçimlerini bozmamak için doğrudan geçir
+  // SVG aktif betik içerebileceği için raster EXIF temizleyicisinden dışlanır
+  if (type === 'image/svg+xml') {
+    return null;
+  }
+
+  // GIF, AVIF vb. diğer görsel biçimlerini bozmamak için doğrudan geçir
   if (type && type !== 'image/jpeg' && type !== 'image/png' && type !== 'image/webp') {
     return null;
   }
@@ -86,10 +91,12 @@ export async function stripImageMetadata(file) {
 
   const objectUrl = URL.createObjectURL(file);
   const canvas = document.createElement('canvas');
+  let imageRef = null;
 
   try {
     const img = await new Promise((resolve, reject) => {
       const imageEl = new Image();
+      imageRef = imageEl;
       imageEl.onload = () => resolve(imageEl);
       imageEl.onerror = () => reject(new Error('Görsel EXIF temizleme için okunamadı.'));
       imageEl.src = objectUrl;
@@ -154,6 +161,11 @@ export async function stripImageMetadata(file) {
       cleanedSize: cleanedFile.size,
     };
   } finally {
+    if (imageRef) {
+      imageRef.onload = null;
+      imageRef.onerror = null;
+      imageRef.src = '';
+    }
     URL.revokeObjectURL(objectUrl);
     canvas.width = 0;
     canvas.height = 0;

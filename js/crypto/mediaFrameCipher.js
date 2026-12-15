@@ -51,6 +51,10 @@ export async function deriveMediaFrameKeyBytes(rootKeyBytes, epochLabel = 'epoch
   return new Uint8Array(derived);
 }
 
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /**
  * WebRTC Insertable Streams / RTCRtpScriptTransform için kare bazlı (frame-by-frame)
  * AES-256-GCM şifreleyici ve çözücü. Şifrelenmemiş RTP/kodek başlığını AAD ile korur.
@@ -62,8 +66,11 @@ export class MediaFrameCipher {
     this.prevAesKey = null;
     this.prevRawKeyBytes = null;
     this.senderSalt = getCrypto().getRandomValues(new Uint8Array(SENDER_SALT_LENGTH));
+    this.localSenderSaltHex = bytesToHex(this.senderSalt);
+    this.prevSenderSaltHex = '';
     this.sendCounter = 0n;
-    this.seenCountersBySender = new Map();
+    this.seenCurrentBySender = new Map();
+    this.seenPrevBySender = new Map();
   }
 
   isReady() {
@@ -90,12 +97,15 @@ export class MediaFrameCipher {
     }
     this.prevRawKeyBytes = this.rawKeyBytes;
     this.prevAesKey = this.aesKey;
+    this.prevSenderSaltHex = this.localSenderSaltHex;
 
     this.rawKeyBytes = nextRaw;
     this.aesKey = nextAesKey;
     this.senderSalt = cryptoObj.getRandomValues(new Uint8Array(SENDER_SALT_LENGTH));
+    this.localSenderSaltHex = bytesToHex(this.senderSalt);
     this.sendCounter = 0n;
-    this.seenCountersBySender.clear();
+    this.seenPrevBySender = this.seenCurrentBySender;
+    this.seenCurrentBySender = new Map();
   }
 
   /**
@@ -116,6 +126,23 @@ export class MediaFrameCipher {
     aad.set(iv, unencryptedHeader.byteLength);
     aad[aad.byteLength - 1] = kindByte;
     return aad;
+  }
+
+  static _recordSeenCounter(seenMap, senderHex, counter) {
+    let seenSet = seenMap.get(senderHex);
+    if (!seenSet) {
+      if (seenMap.size >= 16) {
+        const oldestSender = seenMap.keys().next().value;
+        seenMap.delete(oldestSender);
+      }
+      seenSet = new Set();
+      seenMap.set(senderHex, seenSet);
+    }
+    seenSet.add(counter);
+    if (seenSet.size > 4096) {
+      const first = seenSet.values().next().value;
+      seenSet.delete(first);
+    }
   }
 
   /**
@@ -208,21 +235,19 @@ export class MediaFrameCipher {
     const iv = input.subarray(ivStart, footerStart);
     const mediaKind = meta.mediaKind === 'audio' ? 'audio' : 'video';
 
-    const senderHex = Array.from(iv.subarray(0, SENDER_SALT_LENGTH), (b) =>
-      b.toString(16).padStart(2, '0')
-    ).join('');
+    const senderHex = bytesToHex(iv.subarray(0, SENDER_SALT_LENGTH));
+    if (
+      senderHex === this.localSenderSaltHex ||
+      (this.prevSenderSaltHex && senderHex === this.prevSenderSaltHex)
+    ) {
+      throw new Error('Kendi medya karesinin geri yansıtılması (reflection) reddedildi.');
+    }
+
     const counter = new DataView(iv.buffer, iv.byteOffset, iv.byteLength).getBigUint64(
       SENDER_SALT_LENGTH,
       false
     );
-
     const replayGuard = meta.enforceReplayGuard !== false;
-    if (replayGuard) {
-      const seenSet = this.seenCountersBySender.get(senderHex);
-      if (seenSet && seenSet.has(counter)) {
-        throw new Error('Tekrarlanan medya karesi (replay) reddedildi.');
-      }
-    }
 
     // Tahmin edilebilir şifrelenmemiş başlık uzunluğu: göndericiyle birebir aynı kural
     const candidateHeaderLens = [];
@@ -247,9 +272,17 @@ export class MediaFrameCipher {
     }
 
     let lastError = null;
-    const keysToTry = this.prevAesKey ? [this.aesKey, this.prevAesKey] : [this.aesKey];
-    for (const candidateKey of keysToTry) {
-      if (!candidateKey) continue;
+    const epochSlots = [
+      { key: this.aesKey, seenMap: this.seenCurrentBySender },
+      ...(this.prevAesKey ? [{ key: this.prevAesKey, seenMap: this.seenPrevBySender }] : []),
+    ];
+
+    for (const slot of epochSlots) {
+      if (!slot.key) continue;
+      if (replayGuard && slot.seenMap.get(senderHex)?.has(counter)) {
+        throw new Error('Tekrarlanan medya karesi (replay) reddedildi.');
+      }
+
       for (const headerLen of candidateHeaderLens) {
         if (headerLen < 0 || headerLen > ivStart - GCM_TAG_LENGTH) continue;
         const unencryptedHeader = input.subarray(0, headerLen);
@@ -263,22 +296,13 @@ export class MediaFrameCipher {
               iv,
               additionalData: aad,
             },
-            candidateKey,
+            slot.key,
             cipherBody
           );
           const plainBody = new Uint8Array(plainBuf);
 
           if (replayGuard) {
-            let seenSet = this.seenCountersBySender.get(senderHex);
-            if (!seenSet) {
-              seenSet = new Set();
-              this.seenCountersBySender.set(senderHex, seenSet);
-            }
-            seenSet.add(counter);
-            if (seenSet.size > 4096) {
-              const first = seenSet.values().next().value;
-              seenSet.delete(first);
-            }
+            MediaFrameCipher._recordSeenCounter(slot.seenMap, senderHex, counter);
           }
 
           const out = new Uint8Array(headerLen + plainBody.byteLength);
@@ -305,7 +329,9 @@ export class MediaFrameCipher {
     }
     this.aesKey = null;
     this.prevAesKey = null;
+    this.prevSenderSaltHex = '';
     this.sendCounter = 0n;
-    this.seenCountersBySender.clear();
+    this.seenCurrentBySender.clear();
+    this.seenPrevBySender.clear();
   }
 }

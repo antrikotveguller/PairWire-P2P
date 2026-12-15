@@ -37,7 +37,7 @@ export const LEGAL_DOCUMENTS = {
       sections: [
         '1. Uygulama Sunucusu & Hesap Yok: PairWire P2P kendi uygulama sunucusuna, veritabanına veya kullanıcı hesabına sahip değildir; sohbet mesajları, aktarılan dosyalar, medya akışları veya analitikler geliştirici sunucularına gönderilmez.',
         '2. Üçüncü Taraf Genel MQTT Sinyalleşme Röleleri: WebRTC el sıkışması (Offer/Answer/Probe) sırasında şifrelenip iki parçaya bölünen sinyalleşme paketleri harici halka açık MQTT WebSocket röleleri (EMQX ve HiveMQ) üzerinden taşınır. Oda sahibi oturum bitene dek 3. kişi girişimlerini izlemek için salt-okunur nöbetçi aboneliğini açık tutar; katılımcı bağlanınca röleleri kapatır.',
-        '3. Şifreli DataChannel & RAM İşleme: Kurulan WebRTC bağlantısında sohbet mesajları (ECDH P-384 + AES-256-GCM) ve dosyalar (DTLS şifreli DataChannel üzerinden 16 KB parçalarla) yalnızca oturum süresince cihazın geçici belleğinde (RAM) işlenir ve oturum sonlandırıldığında sıfırlanır.',
+        '3. Şifreli DataChannel & RAM İşleme: Kurulan WebRTC bağlantısında sohbet mesajları (ECDH P-384 + yönlü AES-256-GCM) ve dosyalar (DTLS şifreli DataChannel üzerinden 16 KB parçalarla ve SHA-256 bütünlük doğrulamasıyla) yalnızca oturum süresince cihazın geçici belleğinde (RAM) işlenir ve oturum sonlandırıldığında sıfırlanır.',
         '4. Yerel Depolama (localStorage) Kapsamı: Tarayıcıdaki localStorage yalnızca seçili dil tercihini (pairwire_lang), onaylanan yasal sürüm etiketini (pairwire_legal_consent_version) ve tekrar kullanımını engellemek üzere yakılmış tek kullanımlık özet etiketlerini tutar.',
         '5. Görsel EXIF / Metadata Temizliği: Normal dosya aktarımıyla gönderilen görseller (steganografi PNG paketleri hariç) gönderim öncesi canvas üzerinden yeniden işlenerek EXIF/GPS metaverilerinden arındırılır.',
       ],
@@ -49,7 +49,7 @@ export const LEGAL_DOCUMENTS = {
       sections: [
         '1. No Application Server & No Accounts: PairWire P2P operates no application backend, database, or user accounts; messages, files, media streams, and analytics are never uploaded to developer servers.',
         '2. Third-Party Public MQTT Signaling Relays: During WebRTC handshake, Offer/Answer/Probe payloads are encrypted and XOR-split across external public MQTT WebSocket relays (EMQX and HiveMQ). The host keeps a read-only intrusion watchdog active during the session, while the peer closes relays once connected.',
-        '3. Encrypted DataChannel & In-RAM Processing: Chat messages (ECDH P-384 + AES-256-GCM) and file transfers (16 KB chunks over DTLS-encrypted DataChannel) are processed in volatile RAM during the active session and zeroized on termination.',
+        '3. Encrypted DataChannel & In-RAM Processing: Chat messages (ECDH P-384 + directional AES-256-GCM) and file transfers (16 KB chunks over DTLS-encrypted DataChannel with SHA-256 integrity verification) are processed in volatile RAM during the active session and zeroized on termination.',
         '4. Local Storage Scope: Browser localStorage stores only your chosen UI language (pairwire_lang), legal consent version tag (pairwire_legal_consent_version), and burned single-use handshake hashes.',
         '5. EXIF / Metadata Stripping: Outgoing standard images (except steganography PNGs) are redrawn via canvas before transmission to strip EXIF and GPS metadata.',
       ],
@@ -65,7 +65,7 @@ export const LEGAL_DOCUMENTS = {
       sections: [
         '1. Doğrudan P2P IP Görünürlüğü: WebRTC P2P bağlantısı kurulduğunda katılımcılar ağ düzeyinde birbirinin genel IP adresini ICE adayları üzerinden görebilir; uygulama bir VPN veya anonimleştirme ağı değildir.',
         '2. Üçüncü Taraf Röle ve STUN Meta Verileri: El sıkışma sırasında kullanılan üçüncü taraf genel MQTT röleleri (EMQX/HiveMQ) ile Google STUN sunucuları şifreli/bölünmüş sinyalleşme trafiğinin IP adresini ve bağlantı zamanlamasını gözlemleyebilir.',
-        '3. Ağ ve NAT Kısıtlamaları: Uygulama yalnızca STUN ile doğrudan bağlantı kurar; TURN aktarım sunucusu olmadığından simetrik NAT veya katı kurumsal güvenlik duvarları altında bağlantı kurulamayabilir.',
+        '3. Ağ ve NAT Kısıtlamaları: Uygulama varsayılan olarak STUN ile doğrudan bağlantı kurar; simetrik NAT veya katı kurumsal güvenlik duvarları altında doğrudan bağlantı kurulamayabilir. Kullanıcı isterse Ayarlar üzerinden yalnızca RAM’de tutulan isteğe bağlı bir TURN sunucusu tanımlayabilir.',
         '4. Cihaz, Tarayıcı ve Ortam Sınırları: Şifreleme yalnızca tarayıcılar arasındaki veri akışını korur. İşletim sistemi zararlıları, donanım keylogger’lar, tarayıcı eklentileri veya tarayıcı önbellek artıkları kapsam dışıdır; mutlak güvenlik ya da iz bırakmama iddiası yoktur.',
         '5. Platform Uyumluluğu: Gizlilik Kalkanı, AudioWorklet ses değiştirici, kare düzeyinde medya şifreleme ve WebAuthn biyometrik kilit özellikleri tarayıcı/cihaz desteğine bağlıdır.',
       ],
@@ -77,7 +77,7 @@ export const LEGAL_DOCUMENTS = {
       sections: [
         '1. Direct P2P IP Visibility: Establishing a direct WebRTC peer connection exposes public IP addresses between the two participants via ICE candidates; this app is not a VPN or anonymization network.',
         '2. Public Relays & STUN Metadata: Third-party public EMQX/HiveMQ MQTT relays and Google STUN servers can observe IP addresses and connection timing metadata for encrypted/split signaling traffic.',
-        '3. Network & NAT Constraints: WebRTC uses STUN-only direct connections without TURN relays; symmetric NATs or strict corporate firewalls may block direct connections.',
+        '3. Network & NAT Constraints: WebRTC uses STUN-only direct connections by default; symmetric NATs or strict corporate firewalls may block direct connections unless an optional RAM-only TURN server is configured in Settings.',
         '4. Device, Browser & Endpoint Limits: Encryption protects data in transit between browsers only; OS malware, hardware keyloggers, malicious extensions, or local browser artifacts are outside app control, and no untraceability guarantee is made.',
         '5. Platform Compatibility: Privacy Shield, AudioWorklet voice scrambling, frame-level media encryption, and WebAuthn biometric locks depend on browser and device capabilities.',
       ],

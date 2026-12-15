@@ -6,16 +6,23 @@ const ROOM_CODE_LENGTH = 4;
 
 const SALT_LENGTH = 16;
 const IV_LENGTH = 12;
-const PBKDF2_ITERATIONS = 100000;
+export const TOPIC_PBKDF2_ITERATIONS = 310000;
+export const PACKET_PBKDF2_ITERATIONS = 100000;
 const TIME_WINDOW_MS = 10 * 60 * 1000; // 10 dakikalık UTC zaman penceresi
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-function ensureWebCryptoAvailable() {
-  if (!window.crypto || !window.crypto.subtle || !window.crypto.getRandomValues) {
+function getCrypto() {
+  const cryptoObj = globalThis.crypto || globalThis.window?.crypto;
+  if (!cryptoObj || !cryptoObj.subtle || !cryptoObj.getRandomValues) {
     throw new Error('Tarayıcınız Web Crypto API desteklemiyor veya güvenli bağlam (HTTPS/localhost) gerekli.');
   }
+  return cryptoObj;
+}
+
+function ensureWebCryptoAvailable() {
+  return getCrypto();
 }
 
 function bytesToHex(bytes) {
@@ -29,7 +36,7 @@ function bytesToHex(bytes) {
  */
 export function generateRoomCode() {
   ensureWebCryptoAvailable();
-  const bytes = window.crypto.getRandomValues(new Uint8Array(ROOM_CODE_LENGTH));
+  const bytes = getCrypto().getRandomValues(new Uint8Array(ROOM_CODE_LENGTH));
   let code = '';
   for (let i = 0; i < ROOM_CODE_LENGTH; i += 1) {
     code += ROOM_ALPHABET[bytes[i] % ROOM_ALPHABET.length];
@@ -52,7 +59,7 @@ function getSecureRandomIndex(maxExclusive) {
   const word = new Uint32Array(1);
   let value = 0;
   do {
-    window.crypto.getRandomValues(word);
+    getCrypto().getRandomValues(word);
     value = word[0];
   } while (value >= limit);
   return value % maxExclusive;
@@ -142,8 +149,8 @@ export function getUtcTimeWindow(offsetWindows = 0) {
 export async function generateSessionEntropy() {
   ensureWebCryptoAvailable();
 
-  const randomBytes = window.crypto.getRandomValues(new Uint8Array(32));
-  const uuidBytes = textEncoder.encode(window.crypto.randomUUID());
+  const randomBytes = getCrypto().getRandomValues(new Uint8Array(32));
+  const uuidBytes = textEncoder.encode(getCrypto().randomUUID());
   const highResTime = performance.timeOrigin + performance.now();
   const timeBuffer = new ArrayBuffer(8);
   new DataView(timeBuffer).setFloat64(0, highResTime, false);
@@ -154,7 +161,7 @@ export async function generateSessionEntropy() {
   combined.set(uuidBytes, randomBytes.length);
   combined.set(timeBytes, randomBytes.length + uuidBytes.length);
 
-  const digest = await window.crypto.subtle.digest('SHA-256', combined);
+  const digest = await getCrypto().subtle.digest('SHA-256', combined);
   return bytesToHex(new Uint8Array(digest));
 }
 
@@ -174,15 +181,15 @@ async function deriveTopicRootMaterial(roomCode, userPin, timeWindow) {
   const secretBytes = textEncoder.encode(`${normalizedRoom}:${normalizedPin}`);
   const saltBytes = textEncoder.encode(`PairWire-Topic-KDF-v4:${normalizedRoom}:${timeWindow}`);
 
-  const baseKey = await window.crypto.subtle.importKey('raw', secretBytes, 'PBKDF2', false, [
+  const baseKey = await getCrypto().subtle.importKey('raw', secretBytes, 'PBKDF2', false, [
     'deriveBits',
   ]);
   const rootBits = new Uint8Array(
-    await window.crypto.subtle.deriveBits(
+    await getCrypto().subtle.deriveBits(
       {
         name: 'PBKDF2',
         salt: saltBytes,
-        iterations: PBKDF2_ITERATIONS,
+        iterations: TOPIC_PBKDF2_ITERATIONS,
         hash: 'SHA-256',
       },
       baseKey,
@@ -194,9 +201,9 @@ async function deriveTopicRootMaterial(roomCode, userPin, timeWindow) {
 }
 
 async function hkdfExpandHex(rootBits, infoLabel) {
-  const hkdfKey = await window.crypto.subtle.importKey('raw', rootBits, 'HKDF', false, ['deriveBits']);
+  const hkdfKey = await getCrypto().subtle.importKey('raw', rootBits, 'HKDF', false, ['deriveBits']);
   const derived = new Uint8Array(
-    await window.crypto.subtle.deriveBits(
+    await getCrypto().subtle.deriveBits(
       {
         name: 'HKDF',
         hash: 'SHA-256',
@@ -214,7 +221,7 @@ async function hkdfExpandHex(rootBits, infoLabel) {
 
 /**
  * Oda Kodu + Kullanıcı Parolası + 10 Dakikalık UTC Zaman Penceresi bileşiminden
- * PBKDF2-SHA256 (100.000 iterasyon) + HKDF-SHA256 ile birleşik gizli anahtar ve kör MQTT topic
+ * PBKDF2-SHA256 (310.000 iterasyon) + HKDF-SHA256 ile birleşik gizli anahtar ve kör MQTT topic
  * adresini (p2p-secure-v4/<hash>/...) türetir.
  * @param {string} roomCode
  * @param {string} userPin
@@ -287,8 +294,8 @@ export async function deriveSplitTopics(roomCode, userPin, timeWindow = getUtcTi
 export function splitPacketXor(packetBytes) {
   ensureWebCryptoAvailable();
   const payload = packetBytes instanceof Uint8Array ? packetBytes : new Uint8Array(packetBytes);
-  const splitId = window.crypto.getRandomValues(new Uint8Array(SPLIT_ID_LENGTH));
-  const mask = window.crypto.getRandomValues(new Uint8Array(payload.byteLength));
+  const splitId = getCrypto().getRandomValues(new Uint8Array(SPLIT_ID_LENGTH));
+  const mask = getCrypto().getRandomValues(new Uint8Array(payload.byteLength));
   const xored = new Uint8Array(payload.byteLength);
 
   for (let i = 0; i < payload.byteLength; i += 1) {
@@ -374,7 +381,7 @@ export function reconstructPacketXor(bodyA, bodyB) {
 }
 
 async function deriveCompositeAesKey(compositeSecret, salt, usages) {
-  const keyMaterial = await window.crypto.subtle.importKey(
+  const keyMaterial = await getCrypto().subtle.importKey(
     'raw',
     textEncoder.encode(compositeSecret),
     'PBKDF2',
@@ -382,11 +389,11 @@ async function deriveCompositeAesKey(compositeSecret, salt, usages) {
     ['deriveKey']
   );
 
-  return window.crypto.subtle.deriveKey(
+  return getCrypto().subtle.deriveKey(
     {
       name: 'PBKDF2',
       salt,
-      iterations: PBKDF2_ITERATIONS,
+      iterations: PACKET_PBKDF2_ITERATIONS,
       hash: 'SHA-256',
     },
     keyMaterial,
@@ -416,12 +423,12 @@ export async function encryptHandshakePacket(payload, compositeSecret) {
     sessionNonce,
   };
 
-  const salt = window.crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
-  const iv = window.crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+  const salt = getCrypto().getRandomValues(new Uint8Array(SALT_LENGTH));
+  const iv = getCrypto().getRandomValues(new Uint8Array(IV_LENGTH));
   const aesKey = await deriveCompositeAesKey(compositeSecret, salt, ['encrypt']);
 
   const plaintextBytes = textEncoder.encode(JSON.stringify(enrichedPayload));
-  const encryptedBuffer = await window.crypto.subtle.encrypt(
+  const encryptedBuffer = await getCrypto().subtle.encrypt(
     {
       name: 'AES-GCM',
       iv,
@@ -485,7 +492,7 @@ export async function decryptHandshakePacket(input, compositeSecret) {
   const aesKey = await deriveCompositeAesKey(compositeSecret, salt, ['decrypt']);
 
   try {
-    const decryptedBuffer = await window.crypto.subtle.decrypt(
+    const decryptedBuffer = await getCrypto().subtle.decrypt(
       {
         name: 'AES-GCM',
         iv,

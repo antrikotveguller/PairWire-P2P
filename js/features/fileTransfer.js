@@ -6,6 +6,46 @@ const BUFFER_LOW_THRESHOLD = 262144; // 256 KB
 const BUFFER_HIGH_WATER_MARK = 1048576; // 1 MB
 const INCOMING_BLOB_COMPACT_BYTES = 4 * 1024 * 1024; // Her 4 MB'ta parçaları tek Blob segmentine sıkıştır
 const PROGRESS_THROTTLE_MS = 100;
+const DANGEROUS_MIME_PATTERN = /(html|svg|xml|javascript|ecmascript|vbscript)/i;
+const VALID_MIME_PATTERN = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+
+function getCryptoApi() {
+  return globalThis.crypto || globalThis.window?.crypto || null;
+}
+
+async function computeSha256Hex(blobOrBuffer) {
+  const cryptoObj = getCryptoApi();
+  if (!cryptoObj?.subtle || typeof cryptoObj.subtle.digest !== 'function') {
+    throw new Error('Web Crypto SHA-256 doğrulaması kullanılamıyor.');
+  }
+  const buffer =
+    blobOrBuffer instanceof ArrayBuffer ? blobOrBuffer : await blobOrBuffer.arrayBuffer();
+  const digest = await cryptoObj.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function sanitizeTransferFilename(rawName) {
+  const cleaned = String(rawName || 'dosya')
+    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g, '')
+    .replace(/[\\/]+/g, '_')
+    .replace(/\.{2,}/g, '.')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 180);
+  return cleaned || 'dosya';
+}
+
+export function sanitizeReceivedMime(rawMime) {
+  const baseMime = String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (!baseMime || !VALID_MIME_PATTERN.test(baseMime) || DANGEROUS_MIME_PATTERN.test(baseMime)) {
+    return 'application/octet-stream';
+  }
+  return baseMime;
+}
 
 export class FileTransferFeature {
   constructor(callbacks = {}) {
@@ -15,6 +55,15 @@ export class FileTransferFeature {
     this.isSending = false;
     this.activeIncoming = null;
     this.objectUrls = [];
+    this._incomingQueue = Promise.resolve();
+  }
+
+  _nextTransferId() {
+    const cryptoObj = globalThis.crypto || globalThis.window?.crypto;
+    if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+      return cryptoObj.randomUUID();
+    }
+    throw new Error('Web Crypto randomUUID kullanılamıyor.');
   }
 
   attachChannel(channel) {
@@ -50,9 +99,14 @@ export class FileTransferFeature {
       }
     };
 
-    channel.onmessage = async (event) => {
-      if (this.channel !== channel) return;
-      await this._handleIncomingMessage(event.data);
+    channel.onmessage = (event) => {
+      const payload = event?.data;
+      const run = this._incomingQueue.then(async () => {
+        if (this.channel !== channel) return;
+        await this._handleIncomingMessage(payload);
+      });
+      this._incomingQueue = run.catch(() => {});
+      return run;
     };
 
     if (channel.readyState === 'open' && typeof this.callbacks.onStateChange === 'function') {
@@ -88,7 +142,7 @@ export class FileTransferFeature {
 
     this.validateFile(file);
 
-    const transferId = window.crypto.randomUUID();
+    const transferId = this._nextTransferId();
     const task = {
       id: transferId,
       file,
@@ -167,6 +221,8 @@ export class FileTransferFeature {
 
     this.validateFile(file);
 
+    const fileSha256 = await computeSha256Hex(file);
+
     if (!this.channel || this.channel !== channel || channel.readyState !== 'open') {
       throw new Error('Dosya hazırlanırken veri kanalı kapandı.');
     }
@@ -186,7 +242,7 @@ export class FileTransferFeature {
       JSON.stringify({
         type: 'file-meta',
         id,
-        name: file.name,
+        name: sanitizeTransferFilename(file.name),
         size: file.size,
         mimeType: file.type || 'application/octet-stream',
         totalChunks,
@@ -194,6 +250,7 @@ export class FileTransferFeature {
     );
 
     let offset = 0;
+    let sentChunks = 0;
     let lastEmitAt = 0;
     let lastPercent = -1;
 
@@ -212,6 +269,10 @@ export class FileTransferFeature {
       const slice = file.slice(offset, offset + CHUNK_SIZE_BYTES);
       const chunkBuffer = await slice.arrayBuffer();
 
+      if (chunkBuffer.byteLength === 0) {
+        throw new Error('Dosya parçası okunamadı.');
+      }
+
       if (!this.channel || this.channel !== channel || channel.readyState !== 'open') {
         throw new Error('Gönderim sırasında bağlantı kesildi.');
       }
@@ -219,6 +280,7 @@ export class FileTransferFeature {
       channel.send(chunkBuffer);
 
       offset += chunkBuffer.byteLength;
+      sentChunks += 1;
       const percent = Math.min(100, Math.round((offset / file.size) * 100));
       const now = performance.now();
 
@@ -240,11 +302,23 @@ export class FileTransferFeature {
       }
     }
 
+    if (offset !== file.size || sentChunks !== totalChunks) {
+      throw new Error('Dosya gönderimi bütünlük kontrolünden geçemedi.');
+    }
+
     if (!this.channel || this.channel !== channel || channel.readyState !== 'open') {
       throw new Error('Tamamlama sinyali gönderilirken bağlantı kesildi.');
     }
 
-    channel.send(JSON.stringify({ type: 'file-complete', id }));
+    channel.send(
+      JSON.stringify({
+        type: 'file-complete',
+        id,
+        size: file.size,
+        totalChunks: sentChunks,
+        sha256: fileSha256,
+      })
+    );
 
     this._emitUpdate({
       id,
@@ -300,7 +374,7 @@ export class FileTransferFeature {
       channel.addEventListener('close', onClose);
       channel.addEventListener('error', onClose);
 
-      pollTimer = window.setInterval(() => {
+      pollTimer = globalThis.setInterval(() => {
         if (channel.readyState !== 'open') {
           onClose();
         } else if (channel.bufferedAmount <= BUFFER_LOW_THRESHOLD) {
@@ -317,6 +391,13 @@ export class FileTransferFeature {
     incoming.pendingBytes = 0;
   }
 
+  _failIncomingIntegrity(reason) {
+    this._abortActiveIncoming(reason);
+    if (typeof this.callbacks.onError === 'function') {
+      this.callbacks.onError(reason);
+    }
+  }
+
   async _handleIncomingMessage(data) {
     if (typeof data === 'string') {
       let packet;
@@ -326,16 +407,35 @@ export class FileTransferFeature {
         return;
       }
 
+      if (!packet || typeof packet !== 'object') return;
+
       if (packet.type === 'file-meta') {
         if (
           typeof packet.size !== 'number' ||
+          !Number.isSafeInteger(packet.size) ||
           packet.size <= 0 ||
           packet.size > MAX_FILE_SIZE_BYTES
         ) {
           if (typeof this.callbacks.onError === 'function') {
-            this.callbacks.onError('Karşı taraftan 100 MB sınırını aşan geçersiz dosya bildirimi geldi.');
+            this.callbacks.onError('Karşı taraftan 100 MB sınırını aşan veya geçersiz dosya bildirimi geldi.');
           }
           return;
+        }
+
+        let expectedChunks = null;
+        if (packet.totalChunks !== undefined) {
+          if (
+            typeof packet.totalChunks !== 'number' ||
+            !Number.isSafeInteger(packet.totalChunks) ||
+            packet.totalChunks <= 0 ||
+            packet.totalChunks > packet.size
+          ) {
+            if (typeof this.callbacks.onError === 'function') {
+              this.callbacks.onError('Karşı taraftan geçersiz dosya parça sayısı bildirimi geldi.');
+            }
+            return;
+          }
+          expectedChunks = packet.totalChunks;
         }
 
         if (this.activeIncoming) {
@@ -343,11 +443,13 @@ export class FileTransferFeature {
         }
 
         this.activeIncoming = {
-          id: packet.id || window.crypto.randomUUID(),
-          name: String(packet.name || 'dosya'),
+          id: packet.id || this._nextTransferId(),
+          name: sanitizeTransferFilename(packet.name),
           size: packet.size,
-          mimeType: String(packet.mimeType || 'application/octet-stream'),
+          expectedChunks,
+          mimeType: sanitizeReceivedMime(packet.mimeType),
           receivedBytes: 0,
+          receivedChunks: 0,
           blobParts: [],
           pendingBuffers: [],
           pendingBytes: 0,
@@ -367,24 +469,103 @@ export class FileTransferFeature {
       } else if (packet.type === 'file-complete') {
         if (!this.activeIncoming || this.activeIncoming.id !== packet.id) return;
 
-        const completed = this.activeIncoming;
+        const incoming = this.activeIncoming;
+        if (incoming.receivedBytes !== incoming.size) {
+          this._failIncomingIntegrity(
+            `Dosya bütünlüğü hatası: "${incoming.name}" eksik veya bozuk alındı (${incoming.receivedBytes} / ${incoming.size} bayt).`
+          );
+          return;
+        }
+
+        if (incoming.expectedChunks !== null && incoming.receivedChunks !== incoming.expectedChunks) {
+          this._failIncomingIntegrity(
+            `Dosya bütünlüğü hatası: "${incoming.name}" parça sayısı uyuşmuyor (${incoming.receivedChunks} / ${incoming.expectedChunks}).`
+          );
+          return;
+        }
+
+        if (
+          (packet.size !== undefined && packet.size !== incoming.size) ||
+          (packet.totalChunks !== undefined && packet.totalChunks !== incoming.receivedChunks)
+        ) {
+          this._failIncomingIntegrity(
+            `Dosya bütünlüğü hatası: "${incoming.name}" tamamlanma bildirimi alınan veriyle uyuşmuyor.`
+          );
+          return;
+        }
+
+        const expectedSha256 = typeof packet.sha256 === 'string' ? packet.sha256.trim().toLowerCase() : '';
+        if (!SHA256_HEX_PATTERN.test(expectedSha256)) {
+          this._failIncomingIntegrity(
+            `Dosya bütünlüğü hatası: "${incoming.name}" için geçerli SHA-256 doğrulama özeti eksik.`
+          );
+          return;
+        }
+
         this.activeIncoming = null;
 
-        this._compactPendingBuffers(completed);
-        const blob = new Blob(completed.blobParts, { type: completed.mimeType });
-        completed.blobParts = [];
-        completed.pendingBuffers = [];
+        this._compactPendingBuffers(incoming);
+        const blob = new Blob(incoming.blobParts, { type: incoming.mimeType });
+        incoming.blobParts = [];
+        incoming.pendingBuffers = [];
+
+        if (blob.size !== incoming.size) {
+          const reason = `Dosya bütünlüğü hatası: "${incoming.name}" oluşturulan dosya boyutu uyuşmuyor.`;
+          this._emitUpdate({
+            id: incoming.id,
+            direction: 'receive',
+            name: incoming.name,
+            size: incoming.size,
+            transferredBytes: blob.size,
+            percent: 0,
+            status: 'error',
+            errorMessage: reason,
+          });
+          if (typeof this.callbacks.onError === 'function') {
+            this.callbacks.onError(reason);
+          }
+          return;
+        }
+
+        let actualSha256 = '';
+        try {
+          actualSha256 = await computeSha256Hex(blob);
+        } catch {
+          actualSha256 = '';
+        }
+
+        if (!actualSha256 || actualSha256 !== expectedSha256) {
+          const reason = `Dosya bütünlüğü hatası: "${incoming.name}" SHA-256 özeti uyuşmuyor (bozulma veya müdahale olabilir).`;
+          this._emitUpdate({
+            id: incoming.id,
+            direction: 'receive',
+            name: incoming.name,
+            size: incoming.size,
+            transferredBytes: incoming.receivedBytes,
+            percent: 0,
+            status: 'error',
+            errorMessage: reason,
+          });
+          if (typeof this.callbacks.onError === 'function') {
+            this.callbacks.onError(reason);
+          }
+          return;
+        }
+
+        if (!this.channel) {
+          return;
+        }
 
         const downloadUrl = URL.createObjectURL(blob);
         this.objectUrls.push(downloadUrl);
 
         this._emitUpdate({
-          id: completed.id,
+          id: incoming.id,
           direction: 'receive',
-          name: completed.name,
-          size: completed.size,
-          mimeType: completed.mimeType,
-          transferredBytes: completed.receivedBytes,
+          name: incoming.name,
+          size: incoming.size,
+          mimeType: incoming.mimeType,
+          transferredBytes: incoming.receivedBytes,
           percent: 100,
           status: 'completed',
           downloadUrl,
@@ -399,14 +580,37 @@ export class FileTransferFeature {
     const buffer = data instanceof ArrayBuffer ? data : await data.arrayBuffer();
     if (!this.activeIncoming) return;
 
-    if (this.activeIncoming.receivedBytes + buffer.byteLength > MAX_FILE_SIZE_BYTES) {
-      this._abortActiveIncoming('Gelen dosya verisi 100 MB sınırını aştı.');
+    if (buffer.byteLength === 0) {
+      this._failIncomingIntegrity(
+        `Dosya bütünlüğü hatası: "${this.activeIncoming.name}" aktarımında boş veri parçası alındı.`
+      );
+      return;
+    }
+
+    if (
+      this.activeIncoming.receivedBytes + buffer.byteLength > this.activeIncoming.size ||
+      this.activeIncoming.receivedBytes + buffer.byteLength > MAX_FILE_SIZE_BYTES
+    ) {
+      this._failIncomingIntegrity(
+        `Dosya bütünlüğü hatası: "${this.activeIncoming.name}" için gelen veri bildirilen boyutu aştı.`
+      );
+      return;
+    }
+
+    if (
+      this.activeIncoming.expectedChunks !== null &&
+      this.activeIncoming.receivedChunks + 1 > this.activeIncoming.expectedChunks
+    ) {
+      this._failIncomingIntegrity(
+        `Dosya bütünlüğü hatası: "${this.activeIncoming.name}" parça sayısı bildirilen toplamı aştı.`
+      );
       return;
     }
 
     this.activeIncoming.pendingBuffers.push(buffer);
     this.activeIncoming.pendingBytes += buffer.byteLength;
     this.activeIncoming.receivedBytes += buffer.byteLength;
+    this.activeIncoming.receivedChunks += 1;
 
     if (this.activeIncoming.pendingBytes >= INCOMING_BLOB_COMPACT_BYTES) {
       this._compactPendingBuffers(this.activeIncoming);
@@ -450,7 +654,7 @@ export class FileTransferFeature {
       name: aborted.name,
       size: aborted.size,
       transferredBytes: aborted.receivedBytes,
-      percent: Math.round((aborted.receivedBytes / aborted.size) * 100),
+      percent: Math.min(100, Math.round((aborted.receivedBytes / aborted.size) * 100)),
       status: 'error',
       errorMessage: reason,
     });

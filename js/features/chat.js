@@ -3,7 +3,23 @@ const RATCHET_MESSAGE_INTERVAL = 10;
 const ACCELERATED_RATCHET_MESSAGE_INTERVAL = 2;
 const ACCELERATED_RATCHET_TIME_MS = 15000;
 const MAX_OUTGOING_QUEUE = 100;
+const MAX_RAM_MESSAGES = 500;
 const RATCHET_ACK_TIMEOUT_MS = 15000;
+
+function getCryptoApi() {
+  return globalThis.crypto || globalThis.window?.crypto || null;
+}
+
+function isValidRatchetPacketFields(ratchetId, pub) {
+  return (
+    typeof ratchetId === 'string' &&
+    ratchetId.length > 0 &&
+    ratchetId.length <= 128 &&
+    typeof pub === 'string' &&
+    pub.length >= 100 &&
+    pub.length <= 256
+  );
+}
 
 export class ChatFeature {
   constructor(callbacks = {}) {
@@ -192,7 +208,9 @@ export class ChatFeature {
         }
 
         const messageId =
-          typeof packet.id === 'string' && packet.id ? packet.id : window.crypto.randomUUID();
+          typeof packet.id === 'string' && packet.id
+            ? packet.id.slice(0, 128)
+            : getCryptoApi().randomUUID();
         const timestamp = typeof packet.timestamp === 'number' ? packet.timestamp : Date.now();
         const rawTtl = Number(packet.ttlMs);
         const ttlMs = ALLOWED_TTL_MS.has(rawTtl) ? rawTtl : 0;
@@ -259,14 +277,12 @@ export class ChatFeature {
         }
       } else if (
         packet.type === 'ratchet-init' &&
-        typeof packet.ratchetId === 'string' &&
-        typeof packet.pub === 'string'
+        isValidRatchetPacketFields(packet.ratchetId, packet.pub)
       ) {
         await this._handleRatchetInit(packet.ratchetId, packet.pub);
       } else if (
         packet.type === 'ratchet-ack' &&
-        typeof packet.ratchetId === 'string' &&
-        typeof packet.pub === 'string'
+        isValidRatchetPacketFields(packet.ratchetId, packet.pub)
       ) {
         await this._handleRatchetAck(packet.ratchetId, packet.pub);
       } else if (packet.type === 'chat-ack' && typeof packet.id === 'string') {
@@ -301,12 +317,11 @@ export class ChatFeature {
       } else if (packet.type === 'intrusion-alert') {
         this.enableAcceleratedRatchet(false);
         if (typeof this.callbacks.onIntrusionDetected === 'function') {
-          this.callbacks.onIntrusionDetected(
-            typeof packet.reason === 'string' && packet.reason
-              ? packet.reason
-              : 'Üçüncü bir kişi sohbete erişmeye çalıştı; bağlantısı engellendi.',
-            { fromPeer: true }
-          );
+          const cleanPeerReason =
+            typeof packet.reason === 'string' && packet.reason.trim()
+              ? packet.reason.trim().slice(0, 300)
+              : 'Üçüncü bir kişi sohbete erişmeye çalıştı; bağlantısı engellendi.';
+          this.callbacks.onIntrusionDetected(cleanPeerReason, { fromPeer: true });
         }
       } else if (packet.type === 'session-end') {
         if (typeof this.callbacks.onPeerEndedSession === 'function') {
@@ -331,7 +346,7 @@ export class ChatFeature {
       !this.ecdhRatchet ||
       !this.sessionCipher ||
       !this.channel ||
-      (this.channel.readyState !== 'open' && this.channel.readyState !== 'connecting') ||
+      this.channel.readyState !== 'open' ||
       this.ratchetInFlight
     ) {
       return;
@@ -473,6 +488,19 @@ export class ChatFeature {
   }
 
   _storeMessageInRam(entry) {
+    if (!this.messages.has(entry.id) && this.messages.size >= MAX_RAM_MESSAGES) {
+      const oldestKey = this.messages.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = this.messages.get(oldestKey);
+        if (oldest?.timerId !== null && oldest?.timerId !== undefined) {
+          clearTimeout(oldest.timerId);
+          oldest.timerId = null;
+        }
+        if (oldest) oldest.text = '';
+        this.messages.delete(oldestKey);
+      }
+    }
+
     const record = {
       ...entry,
       timerId: null,
@@ -564,7 +592,7 @@ export class ChatFeature {
 
     this.stopTyping();
 
-    const id = window.crypto.randomUUID();
+    const id = getCryptoApi().randomUUID();
     const timestamp = Date.now();
     const ttlMs = this.ttlMs;
     const expiresAt = ttlMs > 0 ? timestamp + ttlMs : null;
@@ -608,13 +636,15 @@ export class ChatFeature {
       this.callbacks.onMessage(renderedMessage);
     }
 
-    this.messagesSinceRatchet += 1;
-    const ratchetThreshold = this.acceleratedRatchet
-      ? ACCELERATED_RATCHET_MESSAGE_INTERVAL
-      : RATCHET_MESSAGE_INTERVAL;
-    if (this.messagesSinceRatchet >= ratchetThreshold) {
-      this.messagesSinceRatchet = 0;
-      void this._triggerKeyRatchet();
+    if (this.isOpen()) {
+      this.messagesSinceRatchet += 1;
+      const ratchetThreshold = this.acceleratedRatchet
+        ? ACCELERATED_RATCHET_MESSAGE_INTERVAL
+        : RATCHET_MESSAGE_INTERVAL;
+      if (this.messagesSinceRatchet >= ratchetThreshold) {
+        this.messagesSinceRatchet = 0;
+        void this._triggerKeyRatchet();
+      }
     }
 
     return renderedMessage;

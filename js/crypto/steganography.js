@@ -9,6 +9,29 @@ const MAX_CANVAS_DIM = 2048;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+const DANGEROUS_MIME_PATTERN = /(html|svg|xml|javascript|ecmascript|vbscript)/i;
+const VALID_MIME_PATTERN = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
+
+function sanitizeStegoFilename(rawName) {
+  const cleaned = String(rawName || 'gizli_dosya.bin')
+    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g, '')
+    .replace(/[\\/]+/g, '_')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 180);
+  return cleaned || 'gizli_dosya.bin';
+}
+
+function sanitizeStegoMime(rawMime) {
+  const baseMime = String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (!baseMime || !VALID_MIME_PATTERN.test(baseMime) || DANGEROUS_MIME_PATTERN.test(baseMime)) {
+    return 'application/octet-stream';
+  }
+  return baseMime;
+}
 
 function loadImageFromBlob(blob) {
   return new Promise((resolve, reject) => {
@@ -137,8 +160,8 @@ function decodeEnvelope(envelope) {
   }
 
   if (kind === KIND_FILE) {
-    const name = textDecoder.decode(nameBytes) || 'gizli_dosya.bin';
-    const mimeType = textDecoder.decode(mimeBytes) || 'application/octet-stream';
+    const name = sanitizeStegoFilename(textDecoder.decode(nameBytes));
+    const mimeType = sanitizeStegoMime(textDecoder.decode(mimeBytes));
     const blob = new Blob([dataBytes], { type: mimeType });
     const size = dataBytes.byteLength;
     zeroizeBuffer(dataBytes);
@@ -206,8 +229,9 @@ function readBytesFromRgbLsb(rgbaData, startBitOffset, byteCount) {
  * @returns {Promise<{ pngFile: File, payloadBytes: number, width: number, height: number }>}
  */
 export async function encodeLsbToPng({ carrierFile, secretText = '', secretFile = null, sessionCipher }) {
-  if (!carrierFile || !carrierFile.type.startsWith('image/')) {
-    throw new Error('Lütfen geçerli bir taşıyıcı görsel dosyası seçin.');
+  const carrierType = (carrierFile?.type || '').toLowerCase();
+  if (!carrierFile || !carrierType.startsWith('image/') || carrierType === 'image/svg+xml') {
+    throw new Error('Lütfen geçerli bir taşıyıcı görsel dosyası seçin (SVG desteklenmez).');
   }
   if (!sessionCipher || !sessionCipher.isReady()) {
     throw new Error('Steganografi şifrelemesi için aktif ECDH oturum anahtarı gerekir.');
@@ -216,6 +240,7 @@ export async function encodeLsbToPng({ carrierFile, secretText = '', secretFile 
   let envelope = null;
   let secretFileBytes = null;
   let packet = null;
+  let canvas = null;
 
   try {
     if (secretFile) {
@@ -275,7 +300,7 @@ export async function encodeLsbToPng({ carrierFile, secretText = '', secretFile 
       requiredPixels
     );
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
 
@@ -313,6 +338,10 @@ export async function encodeLsbToPng({ carrierFile, secretText = '', secretFile 
 
     return { pngFile, payloadBytes, width, height };
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     if (envelope) zeroizeBuffer(envelope);
     if (secretFileBytes) zeroizeBuffer(secretFileBytes);
     if (packet) zeroizeBuffer(packet);
@@ -337,6 +366,7 @@ export async function decodeLsbFromPng(pngBlob, sessionCipher) {
   let ivBytes = null;
   let ctBytes = null;
   let plainEnvelope = null;
+  let canvas = null;
 
   try {
     const img = await loadImageFromBlob(pngBlob);
@@ -346,7 +376,7 @@ export async function decodeLsbFromPng(pngBlob, sessionCipher) {
       throw new Error('PNG boyutları okunamadı.');
     }
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
 
@@ -410,6 +440,10 @@ export async function decodeLsbFromPng(pngBlob, sessionCipher) {
 
     return decodeEnvelope(plainEnvelope);
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     if (keyIdBytes) zeroizeBuffer(keyIdBytes);
     if (ivBytes) zeroizeBuffer(ivBytes);
     if (ctBytes) zeroizeBuffer(ctBytes);

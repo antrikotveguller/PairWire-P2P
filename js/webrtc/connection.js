@@ -125,6 +125,21 @@ export class PeerConnectionManager {
     this.transformedSenders = new WeakSet();
     this.transformedReceivers = new WeakSet();
     this.inlineFrameCipher = null;
+    this._inlineKeyReadyPromise = null;
+    this._trackCleanups = [];
+  }
+
+  tryIceRestart() {
+    if (!this._isConnectionAlive(this.pc)) return false;
+    try {
+      if (typeof this.pc.restartIce === 'function') {
+        this.pc.restartIce();
+        return true;
+      }
+    } catch {
+      // Tarayıcı aktif oturumda restartIce desteklemiyorsa false dön
+    }
+    return false;
   }
 
   getIceServers() {
@@ -270,7 +285,8 @@ export class PeerConnectionManager {
     }
 
     if (this.inlineFrameCipher) {
-      await this.inlineFrameCipher.setKeyBytes(this.pendingMediaKeyBytes);
+      this._inlineKeyReadyPromise = this.inlineFrameCipher.setKeyBytes(this.pendingMediaKeyBytes);
+      await this._inlineKeyReadyPromise;
     }
   }
 
@@ -279,7 +295,7 @@ export class PeerConnectionManager {
     if (!this.inlineFrameCipher) {
       this.inlineFrameCipher = new MediaFrameCipher();
       if (this.pendingMediaKeyBytes) {
-        void this.inlineFrameCipher.setKeyBytes(this.pendingMediaKeyBytes);
+        this._inlineKeyReadyPromise = this.inlineFrameCipher.setKeyBytes(this.pendingMediaKeyBytes);
       }
     }
 
@@ -287,6 +303,9 @@ export class PeerConnectionManager {
     const manager = this;
     const transform = new TransformStream({
       async transform(encodedFrame, controller) {
+        if (manager._inlineKeyReadyPromise) {
+          await manager._inlineKeyReadyPromise.catch(() => {});
+        }
         if (manager.mediaE2eePassthrough) {
           controller.enqueue(encodedFrame);
           return;
@@ -551,9 +570,17 @@ export class PeerConnectionManager {
         }
       };
 
-      incomingTrack.addEventListener('unmute', () => emitMediaState(true));
-      incomingTrack.addEventListener('mute', () => emitMediaState(false));
-      incomingTrack.addEventListener('ended', () => emitMediaState(false));
+      const onUnmute = () => emitMediaState(true);
+      const onMute = () => emitMediaState(false);
+      const onEnded = () => emitMediaState(false);
+      incomingTrack.addEventListener('unmute', onUnmute);
+      incomingTrack.addEventListener('mute', onMute);
+      incomingTrack.addEventListener('ended', onEnded);
+      this._trackCleanups.push(() => {
+        incomingTrack.removeEventListener('unmute', onUnmute);
+        incomingTrack.removeEventListener('mute', onMute);
+        incomingTrack.removeEventListener('ended', onEnded);
+      });
 
       if (!incomingTrack.muted) {
         emitMediaState(true);
@@ -991,6 +1018,18 @@ export class PeerConnectionManager {
     if (this.inlineFrameCipher) {
       this.inlineFrameCipher.destroy();
       this.inlineFrameCipher = null;
+    }
+    this._inlineKeyReadyPromise = null;
+
+    if (Array.isArray(this._trackCleanups)) {
+      while (this._trackCleanups.length > 0) {
+        const fn = this._trackCleanups.pop();
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
     }
 
     if (!preserveMediaKey && this.pendingMediaKeyBytes) {

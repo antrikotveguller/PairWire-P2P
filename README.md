@@ -14,6 +14,10 @@
     <a href="#de">Deutsch</a> |
     <a href="#ja">日本語</a>
   </p>
+
+  <p>
+    <img src="./src/assets/images/pairwire_architecture_card_1797348421064.jpg" alt="PairWire P2P — Architecture Summary, Key Highlights, Verification &amp; Known Limits" width="540" />
+  </p>
 </div>
 
 ---
@@ -33,12 +37,12 @@
 ### Core Features
 
 - **Encrypted Text Chat:** End-to-end encrypted messaging with fixed 512-byte traffic padding, disappearing messages (TTL: 10s, 30s, 1m), delivery acknowledgments (`✓`), and typing indicators.
-- **P2P Encrypted File Transfer:** Direct chunked transfer (up to 100 MB) with automatic EXIF/GPS metadata stripping for image files before transmission.
+- **P2P Encrypted File Transfer:** Direct chunked transfer (up to 100 MB) with automatic EXIF/GPS metadata stripping for image files before transmission and SHA-256 end-to-end integrity verification.
 - **Encrypted Voice & Video Calls:** WebRTC audio/video calling with optional real-time voice scrambler (AudioWorklet / Web Audio modulation), front/back camera switching, and low-data mode.
 - **Screen Sharing:** Native display/tab capture (including optional system/tab audio) with a built-in interactive virtual whiteboard fallback when display capture is blocked by browser or iframe policies.
 - **PNG LSB Steganography:** Hide encrypted payloads inside carrier PNG images and extract them on the receiving peer.
 - **OPSEC & Privacy Toolkit:**
-  - Built-in anti-keylogger virtual keyboard (QWERTY, F-layout, numeric, and randomized key layouts)
+  - Built-in anti-keylogger virtual keyboard (QWERTY, numeric, and randomized key layouts)
   - Privacy curtain & inactivity auto-lock on tab/focus loss (intelligently paused during active screen sharing)
   - Discreet decoy calculator mode
   - Instant **Burn Session** action for immediate disconnect and RAM zeroization
@@ -47,7 +51,7 @@
 ### Security Architecture
 
 - **Hybrid Key Exchange & Cipher:** ECDH P-384 combined with X25519 (when supported by the browser) and a 256-bit CSPRNG nonce via HKDF-SHA256, driving AES-256-GCM payload encryption.
-- **Forward-Secret Key Ratcheting:** Automatic HMAC-SHA256 symmetric chain ratchet and periodic/triggered ECDH key rotation with bounded out-of-order replay protection (`MAX_SKIP = 100`).
+- **Forward-Secret Key Ratcheting:** Directional send/receive HMAC-SHA256 symmetric chain ratchets with role-bound AES-GCM AAD, periodic/triggered ECDH key rotation, and bounded out-of-order replay protection (`MAX_SKIP = 100`).
 - **Authentication & Intrusion Detection:** 4-emoji Short Authentication String (SAS) fingerprint verification to detect MitM attacks, strict 2-peer seat locking, and automatic 3rd-party intrusion detection that accelerates key rotation.
 - **Optional Frame-Level Media E2EE:** Supports end-to-end encrypted media frames (`RTCRtpScriptTransform` / `createEncodedStreams`) layered on top of WebRTC's mandatory DTLS-SRTP transport encryption.
 - **Notice:** PairWire P2P is an open hobby/research project. While it collects zero personal data, browser-based WebRTC and public MQTT relays cannot hide network-level metadata (such as IP addresses without an external VPN/Tor) and cannot guarantee absolute security on compromised endpoints. Always verify your 4-emoji SAS fingerprint out-of-band.
@@ -94,12 +98,12 @@ You can also view the built-in documentation under [`./docs/`](./docs/) (`KULLAN
 ### Temel Özellikler
 
 - **Şifreli Metin Sohbeti:** Sabit 512 byte trafik dolgusu, kendiliğinden silinen mesajlar (TTL: 10 sn, 30 sn, 1 dk), iletim onayları (`✓`) ve yazıyor göstergesi.
-- **P2P Şifreli Dosya Transferi:** 100 MB'a kadar parçalı doğrudan dosya aktarımı ve görsel dosyalar için gönderim öncesi otomatik EXIF/GPS meta veri temizliği.
+- **P2P Şifreli Dosya Transferi:** 100 MB'a kadar parçalı doğrudan dosya aktarımı, görsel dosyalar için gönderim öncesi otomatik EXIF/GPS meta veri temizliği ve alıcıda SHA-256 bütünlük doğrulaması.
 - **Şifreli Sesli ve Görüntülü Görüşme:** Gerçek zamanlı ses değiştirici (AudioWorklet / Web Audio modülasyonu), ön/arka kamera geçişi ve düşük veri modu desteğiyle WebRTC görüşme.
 - **Ekran Paylaşımı:** Tarayıcı ekran/sekme yakalama (isteğe bağlı sekme/sistem sesi ile) ve politika engeli durumunda yerleşik sanal beyaz tahta (Virtual Whiteboard) yedeği.
 - **PNG LSB Steganografi Modu:** Şifreli verileri sıradan PNG görsellerinin içine gizleme ve karşı tarafta çözme desteği.
 - **OPSEC ve Gizlilik Araçları:**
-  - Tuş kaydedicilere karşı yerleşik sanal klavye (QWERTY, F Klavye, sayısal ve karıştırılmış düzenler)
+  - Tuş kaydedicilere karşı yerleşik sanal klavye (QWERTY, sayısal ve karıştırılmış düzenler)
   - Sekme/pencere değişiminde gizlilik perdesi ve hareketsizlik otomatik kilidi (aktif ekran paylaşımı sırasında kesinti olmaması için akıllıca duraklatılır)
   - Kamuﬂaj amaçlı sahte hesap makinesi modu
   - Tek tıkla **Oturumu İmha Et** ile bağlantıyı kesme ve RAM sıfırlama
@@ -108,7 +112,7 @@ You can also view the built-in documentation under [`./docs/`](./docs/) (`KULLAN
 ### Güvenlik Mimarisi
 
 - **Hibrit Anahtar Değişimi ve Şifreleme:** ECDH P-384 + (tarayıcı desteklediğinde) X25519 + 256-bit CSPRNG nonce ve HKDF-SHA256 ile türetilen anahtarlar üzerinden AES-256-GCM şifrelemesi.
-- **İleriye Dönük Gizlilik (Forward Secrecy) Ratchet:** HMAC-SHA256 simetrik zincir ratchet'i, otomatik/tetiklemeli ECDH anahtar yenileme ve sırasız paket koruması (`MAX_SKIP = 100`).
+- **İleriye Dönük Gizlilik (Forward Secrecy) Ratchet:** Rol bağlı AES-GCM AAD ile yönlü gönderici/alıcı HMAC-SHA256 zincir ratchet'i, otomatik/tetiklemeli ECDH anahtar yenileme ve sırasız paket koruması (`MAX_SKIP = 100`).
 - **Kimlik Doğrulama ve İhlal Tespiti:** Ortadaki adam (MitM) saldırılarını yakalamak için 4 emojili SAS parmak izi doğrulaması, 2 kişilik sıkı oda koltuğu kilidi ve 3. şahıs sızma girişiminde anahtar yenilemeyi hızlandıran güvenlik uyarısı.
 - **Kare Bazlı Medya E2EE (Opsiyonel):** Zorunlu WebRTC DTLS-SRTP aktarım şifrelemesinin üzerine eklenen kare bazlı uçtan uca medya şifrelemesi (`RTCRtpScriptTransform` / `createEncodedStreams`).
 - **Bilgilendirme:** PairWire P2P açık bir hobi ve araştırma projesidir; hiçbir kişisel veri toplamaz. Ancak tarayıcı tabanlı WebRTC ve genel MQTT röleleri ağ düzeyindeki meta verileri (ör. VPN/Tor olmadan IP adreslerini) gizleyemez ve ele geçirilmiş cihazlara karşı mutlak koruma vaat edemez. Kritik görüşmelerde 4 emojili SAS kodunu mutlaka başka bir kanaldan doğrulayın.

@@ -304,19 +304,76 @@ export class MediaCallFeature {
     );
   }
 
+  _isStandalonePwa() {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const win = typeof window !== 'undefined' ? window : null;
+    if (nav && nav.standalone === true) return true;
+    if (win && typeof win.matchMedia === 'function') {
+      try {
+        if (
+          win.matchMedia('(display-mode: standalone)').matches ||
+          win.matchMedia('(display-mode: fullscreen)').matches ||
+          win.matchMedia('(display-mode: minimal-ui)').matches
+        ) {
+          return true;
+        }
+      } catch {
+        // matchMedia desteklenmiyor
+      }
+    }
+    return false;
+  }
+
+  _isMobileEnvironment() {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    if (!nav) return false;
+    if (nav.userAgentData && typeof nav.userAgentData.mobile === 'boolean' && nav.userAgentData.mobile) {
+      return true;
+    }
+    const ua = String(nav.userAgent || '');
+    if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) {
+      return true;
+    }
+    if (/Macintosh/i.test(ua) && Number(nav.maxTouchPoints || 0) > 1) {
+      return true;
+    }
+    return false;
+  }
+
+  _isSafariDesktop() {
+    if (this._isMobileEnvironment()) return false;
+    const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+    return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS|OPR|Brave/i.test(ua);
+  }
+
+  _hasVirtualBoardSupport(canvasEl) {
+    if (!canvasEl) return false;
+    const captureFn =
+      canvasEl.captureStream || canvasEl.mozCaptureStream || canvasEl.webkitCaptureStream;
+    return typeof captureFn === 'function';
+  }
+
   async _acquireNativeDisplayStream() {
+    const isStandalonePwa = this._isStandalonePwa();
+    const isMobileOrPwa = this._isMobileEnvironment() || isStandalonePwa;
+
     if (!this._hasDisplayMediaSupport()) {
-      return { status: 'unsupported', stream: null };
+      return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
     }
 
-    const constraintVariants = [
-      { video: { cursor: 'always' }, audio: true },
-      { video: { cursor: 'always' }, audio: false },
-      { video: true, audio: false },
-    ];
+    // Safari ve mobil tarayıcılarda kullanıcının dokunuş aktivasyonunu (user gesture)
+    // geçersiz kısıtlamalarla harcamamak için doğrudan standart { video: true, audio: false } çağrılır.
+    const constraintVariants =
+      isMobileOrPwa || this._isSafariDesktop()
+        ? [{ video: true, audio: false }]
+        : [
+            { video: true, audio: true },
+            { video: true, audio: false },
+          ];
 
     for (let i = 0; i < constraintVariants.length; i += 1) {
       const constraints = constraintVariants[i];
+      const attemptStartedAt = Date.now();
       try {
         let stream = null;
         if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
@@ -324,7 +381,7 @@ export class MediaCallFeature {
         } else if (typeof navigator.getDisplayMedia === 'function') {
           stream = await navigator.getDisplayMedia(constraints);
         } else {
-          return { status: 'unsupported', stream: null };
+          return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
         }
 
         const videoTrack =
@@ -342,46 +399,55 @@ export class MediaCallFeature {
           if (i < constraintVariants.length - 1) {
             continue;
           }
-          return { status: 'unsupported', stream: null };
+          return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
         }
 
-        return { status: 'ok', stream };
+        return { status: 'ok', stream, isMobileOrPwa, isStandalonePwa };
       } catch (error) {
+        const elapsedMs = Date.now() - attemptStartedAt;
         const errName = error?.name || '';
         const errMsg = error?.message || '';
 
         const isExplicitPolicyBlock =
           errName === 'SecurityError' ||
           (errName === 'NotAllowedError' &&
-            /policy|disallowed|permissions-policy|feature|iframe/i.test(errMsg));
+            /policy|disallowed|permissions-policy|feature|iframe|not allowed in this context/i.test(
+              errMsg
+            ));
 
         if (isExplicitPolicyBlock) {
-          return { status: 'unsupported', stream: null };
+          return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
         }
 
         if (errName === 'AbortError' || errName === 'NotAllowedError') {
-          return { status: 'canceled', stream: null };
+          // Mobil tarayıcı / yüklü PWA (WebAPK) kabuğunda seçici penceresi hiç açılmadan
+          // anında ret dönen durumları desteklenmiyor olarak işaretle.
+          if (isMobileOrPwa && elapsedMs < 400) {
+            return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
+          }
+          return { status: 'canceled', stream: null, isMobileOrPwa, isStandalonePwa };
         }
 
         const hasFallbackVariant = i < constraintVariants.length - 1;
-        const canRetryWithoutAudioOrCursor =
+        const canRetryWithoutAudio =
           errName === 'OverconstrainedError' ||
           errName === 'TypeError' ||
           errName === 'NotSupportedError' ||
           errName === 'NotFoundError' ||
           errName === 'NotReadableError' ||
           errName === 'InvalidAccessError' ||
+          errName === 'InvalidStateError' ||
           Boolean(constraints.audio);
 
-        if (hasFallbackVariant && canRetryWithoutAudioOrCursor) {
+        if (hasFallbackVariant && canRetryWithoutAudio) {
           continue;
         }
 
-        return { status: 'unsupported', stream: null };
+        return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
       }
     }
 
-    return { status: 'unsupported', stream: null };
+    return { status: 'unsupported', stream: null, isMobileOrPwa, isStandalonePwa };
   }
 
   _teardownScreenAudioMix() {
@@ -466,7 +532,8 @@ export class MediaCallFeature {
   }
 
   async startVirtualScreenShare(videoSender, canvasEl) {
-    if (!videoSender) {
+    const resolvedVideoSender = this._resolveVideoSender(videoSender);
+    if (!resolvedVideoSender) {
       throw new Error('Ekran paylaşımı için aktif P2P video gönderici bulunamadı.');
     }
     if (!canvasEl) {
@@ -506,8 +573,8 @@ export class MediaCallFeature {
         // contentHint salt okunursa yoksay
       }
 
-      await videoSender.replaceTrack(virtualTrack);
-      await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), videoSender);
+      await resolvedVideoSender.replaceTrack(virtualTrack);
+      await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), resolvedVideoSender);
       if (typeof virtualTrack.requestFrame === 'function') {
         try {
           virtualTrack.requestFrame();
@@ -556,7 +623,19 @@ export class MediaCallFeature {
       return { active: false, virtual: false };
     }
 
+    const isStandalonePwa = this._isStandalonePwa();
+    const isMobileOrPwa = this._isMobileEnvironment() || isStandalonePwa;
+
     if (!this._hasDisplayMediaSupport()) {
+      if (isMobileOrPwa) {
+        return {
+          active: false,
+          virtual: false,
+          unsupportedOnMobile: true,
+          isStandalonePwa,
+          canUseVirtualBoard: this._hasVirtualBoardSupport(canvasEl),
+        };
+      }
       return this.startVirtualScreenShare(resolvedVideoSender, canvasEl);
     }
 
@@ -578,6 +657,15 @@ export class MediaCallFeature {
     }
 
     if (nativeResult.status === 'unsupported' || !nativeResult.stream) {
+      if (isMobileOrPwa || nativeResult.isMobileOrPwa) {
+        return {
+          active: false,
+          virtual: false,
+          unsupportedOnMobile: true,
+          isStandalonePwa: Boolean(nativeResult.isStandalonePwa || isStandalonePwa),
+          canUseVirtualBoard: this._hasVirtualBoardSupport(canvasEl),
+        };
+      }
       return this.startVirtualScreenShare(resolvedVideoSender, canvasEl);
     }
 
@@ -603,6 +691,15 @@ export class MediaCallFeature {
       typeof screenStream.getVideoTracks === 'function' ? screenStream.getVideoTracks()[0] : null;
     if (!screenTrack || screenTrack.readyState === 'ended') {
       screenStream.getTracks().forEach((t) => t.stop());
+      if (isMobileOrPwa) {
+        return {
+          active: false,
+          virtual: false,
+          unsupportedOnMobile: true,
+          isStandalonePwa,
+          canUseVirtualBoard: this._hasVirtualBoardSupport(canvasEl),
+        };
+      }
       return this.startVirtualScreenShare(resolvedVideoSender, canvasEl);
     }
 
@@ -615,15 +712,31 @@ export class MediaCallFeature {
       // contentHint desteklenmiyorsa yoksay
     }
 
-    await resolvedVideoSender.replaceTrack(screenTrack);
-    await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), resolvedVideoSender);
+    try {
+      await resolvedVideoSender.replaceTrack(screenTrack);
+      await this.bandwidthManager.syncPeerSenders(this._getPeerConnection(), resolvedVideoSender);
 
-    const screenAudioTrack =
-      typeof screenStream.getAudioTracks === 'function' ? screenStream.getAudioTracks()[0] || null : null;
-    if (screenAudioTrack && resolvedAudioSender) {
-      await this._attachScreenAudioTrack(screenAudioTrack, resolvedAudioSender);
-    } else {
+      const screenAudioTrack =
+        typeof screenStream.getAudioTracks === 'function'
+          ? screenStream.getAudioTracks()[0] || null
+          : null;
+      if (screenAudioTrack && resolvedAudioSender) {
+        await this._attachScreenAudioTrack(screenAudioTrack, resolvedAudioSender);
+      } else {
+        this._screenAudioAttached = false;
+      }
+    } catch (error) {
+      this._teardownScreenAudioMix();
       this._screenAudioAttached = false;
+      screenStream.getTracks().forEach((t) => {
+        try {
+          t.onended = null;
+          t.stop();
+        } catch {
+          // ignore stop error
+        }
+      });
+      throw error;
     }
 
     this.screenStream = screenStream;

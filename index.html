@@ -752,6 +752,7 @@
                   aria-expanded="false"
                 >
                   <span id="sasBadgeText">🛡️ 🐺 ⚡ 🔮 [----]</span>
+                  <span class="sas-status-tag" id="sasStatusBadge" data-i18n="sasUnverifiedShort">DOĞRULANMADI</span>
                 </button>
                 <label for="disappearingTimerSelect" class="visually-hidden">
                   Kendini imha eden mesaj süresi
@@ -785,6 +786,20 @@
                     Numarayı Kopyala
                   </button>
                 </div>
+              </div>
+              <div class="sas-verify-footer">
+                <span class="sas-verify-state" id="sasVerifyStateText" data-i18n="sasStatusUnverified">
+                  Durum: Doğrulanmadı — Parmak izini karşı tarafla karşılaştırın
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sas-confirm"
+                  id="sasMarkVerifiedBtn"
+                  aria-pressed="false"
+                  data-i18n="btnMarkSasVerified"
+                >
+                  Doğrulandı olarak işaretle
+                </button>
               </div>
             </div>
 
@@ -1014,6 +1029,47 @@
             </button>
             <button type="button" class="btn btn-danger btn-touch" id="cmdHardwareGateDenyBtn">
               [ HAYIR, DONANIMI KES ]
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobil / PWA Ekran Paylaşımı Bilgilendirme Kutusu -->
+    <div
+      class="cmd-modal-backdrop hidden"
+      id="screenShareNoticeModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="screenShareNoticeTitle"
+    >
+      <div class="cmd-modal-window">
+        <div class="cmd-window-bar" data-i18n="screenShareNoticeWindowBar">
+          pairwire://screen-share — [BİLGİ]
+        </div>
+        <div class="cmd-modal-body">
+          <h2 id="screenShareNoticeTitle" class="cmd-modal-heading" data-i18n="screenShareUnsupportedTitle">
+            PAIRWIRE&gt; EKRAN PAYLAŞIMI DESTEKLENMİYOR
+          </h2>
+          <p class="cmd-modal-desc" id="screenShareNoticeDesc">
+            Bu mobil tarayıcı veya yüklü uygulama (PWA) modu canlı ekran yakalamayı (getDisplayMedia) desteklemiyor. Ekran paylaşımı için masaüstü tarayıcı kullanabilir veya alttan Sanal Çizim Tahtası açabilirsiniz.
+          </p>
+          <div class="cmd-modal-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-touch hidden"
+              id="screenShareOpenBoardBtn"
+              data-i18n="btnOpenVirtualBoardFallback"
+            >
+              [ SANAL ÇİZİM TAHTASINI AÇ ]
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-touch"
+              id="screenShareNoticeOkBtn"
+              data-i18n="btnNoticeOk"
+            >
+              [ TAMAM ]
             </button>
           </div>
         </div>

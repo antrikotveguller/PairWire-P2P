@@ -29,12 +29,30 @@ function bytesToBase64(bytes) {
 }
 
 function base64ToBytes(base64) {
-  const binary = atob(base64);
+  if (typeof base64 !== 'string' || base64.length === 0 || base64.length % 4 === 1) {
+    throw new Error('Şifreli mesaj Base64 verisi geçersiz.');
+  }
+  let binary;
+  try {
+    binary = atob(base64);
+  } catch {
+    throw new Error('Şifreli mesaj Base64 biçimi bozuk.');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+function normalizeRole(role) {
+  return role === 'initiator' || role === 'responder' ? role : null;
+}
+
+function getExpectedPeerRole(role) {
+  if (role === 'initiator') return 'responder';
+  if (role === 'responder') return 'initiator';
+  return null;
 }
 
 function buildAadBytes(meta = {}) {
@@ -46,11 +64,17 @@ function buildAadBytes(meta = {}) {
     n: typeof meta.n === 'number' && Number.isInteger(meta.n) && meta.n >= 0 ? meta.n : 0,
     pn: typeof meta.pn === 'number' && Number.isInteger(meta.pn) && meta.pn >= 0 ? meta.pn : 0,
   };
+  if (meta.senderRole === 'initiator' || meta.senderRole === 'responder') {
+    normalized.senderRole = meta.senderRole;
+  }
   return textEncoder.encode(JSON.stringify(normalized));
 }
 
 async function deriveInitialChainSeed(aesKey, keyId) {
   const cryptoObj = getCrypto();
+  if (!aesKey || aesKey.extractable !== true) {
+    throw new Error('Tek kullanımlık zincir tohumu olmadan dışa aktarılamayan dönem anahtarı kullanılamaz.');
+  }
   const rawKey = new Uint8Array(await cryptoObj.subtle.exportKey('raw', aesKey));
   try {
     const ikm = await cryptoObj.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveBits']);
@@ -70,6 +94,48 @@ async function deriveInitialChainSeed(aesKey, keyId) {
   } finally {
     zeroizeBuffer(rawKey);
   }
+}
+
+async function deriveDirectionalChains(seedBytes, role, keyId) {
+  const normalizedRole = normalizeRole(role);
+  if (!normalizedRole) {
+    return {
+      sendChainKey: new Uint8Array(seedBytes),
+      recvChainKey: new Uint8Array(seedBytes),
+    };
+  }
+
+  const cryptoObj = getCrypto();
+  const ikm = await cryptoObj.subtle.importKey('raw', seedBytes, 'HKDF', false, ['deriveBits']);
+  const salt = textEncoder.encode(`PairWire-Directional-Salt-v2:${keyId}`);
+  const [initToRespBits, respToInitBits] = await Promise.all([
+    cryptoObj.subtle.deriveBits(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt,
+        info: textEncoder.encode('PairWire-Chain-InitToResp-v2'),
+      },
+      ikm,
+      256
+    ),
+    cryptoObj.subtle.deriveBits(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt,
+        info: textEncoder.encode('PairWire-Chain-RespToInit-v2'),
+      },
+      ikm,
+      256
+    ),
+  ]);
+
+  const initToResp = new Uint8Array(initToRespBits);
+  const respToInit = new Uint8Array(respToInitBits);
+  return normalizedRole === 'initiator'
+    ? { sendChainKey: initToResp, recvChainKey: respToInit }
+    : { sendChainKey: respToInit, recvChainKey: initToResp };
 }
 
 /**
@@ -132,12 +198,13 @@ function unpadMessage512(padded) {
 }
 
 /**
- * ECDH P-384 + HKDF Root Ratchet + HMAC-SHA256 Symmetric Chain Ratchet (tek kullanımlık
- * mesaj anahtarları, MAX_SKIP=100 sıra dışı teslimat ve anında RAM sıfırlama) + sabit
- * 512 Byte ISO/IEC 7816-4 trafik dolgulama ile ikinci katman AES-256-GCM sohbet şifreleyicisi.
+ * ECDH P-384 + HKDF Root Ratchet + HMAC-SHA256 Symmetric Chain Ratchet (yönlü
+ * gönderici/alıcı zincirleri, tek kullanımlık mesaj anahtarları, MAX_SKIP=100 sıra dışı
+ * teslimat ve anında RAM sıfırlama) + sabit 512 Byte ISO/IEC 7816-4 trafik dolgulama.
  */
 export class SessionCipher {
-  constructor() {
+  constructor(role = null) {
+    this.role = normalizeRole(role);
     this.keys = new Map();
     this.keyOrder = [];
     this.activeKeyId = null;
@@ -146,9 +213,18 @@ export class SessionCipher {
     this.prevSendCount = 0;
   }
 
+  setRole(role) {
+    this.role = normalizeRole(role);
+  }
+
+  getRole() {
+    return this.role;
+  }
+
   _clearEpochChain(keyId) {
     const entry = this.chains.get(keyId);
     if (entry) {
+      zeroizeBuffer(entry.rawSeed);
       zeroizeBuffer(entry.sendChainKey);
       zeroizeBuffer(entry.recvChainKey);
       entry.consumedRecv.clear();
@@ -164,10 +240,27 @@ export class SessionCipher {
     }
   }
 
+  _pruneConsumedRecv(epoch) {
+    if (epoch.consumedRecv.size <= MAX_SKIP * 4) return;
+    const nextFloor = Math.max(epoch.consumedFloor, epoch.recvCounter - MAX_STORED_SKIPPED_KEYS);
+    if (nextFloor <= epoch.consumedFloor) return;
+    epoch.consumedFloor = nextFloor;
+    for (const n of epoch.consumedRecv) {
+      if (n < nextFloor) {
+        epoch.consumedRecv.delete(n);
+      }
+    }
+  }
+
   async _ensureEpochChain(keyId) {
-    const existing = this.chains.get(keyId);
-    if (existing) {
-      return existing;
+    let entry = this.chains.get(keyId);
+    if (entry && entry.sendChainKey && entry.recvChainKey) {
+      return entry;
+    }
+
+    if (entry && entry.seedPromise) {
+      await entry.seedPromise;
+      return this.chains.get(keyId);
     }
 
     const aesKey = this.keys.get(keyId);
@@ -175,18 +268,50 @@ export class SessionCipher {
       throw new Error(`Anahtar dönemi (${keyId}) bulunamadı veya imha edildi.`);
     }
 
-    const seed = await deriveInitialChainSeed(aesKey, keyId);
-    const entry = {
-      sendChainKey: new Uint8Array(seed),
-      recvChainKey: new Uint8Array(seed),
-      sendCounter: 0,
-      recvCounter: 0,
-      consumedRecv: new Set(),
-      seedPromise: null,
-    };
-    zeroizeBuffer(seed);
-    this.chains.set(keyId, entry);
-    return entry;
+    if (!entry) {
+      entry = {
+        rawSeed: null,
+        sendChainKey: null,
+        recvChainKey: null,
+        sendCounter: 0,
+        recvCounter: 0,
+        consumedFloor: 0,
+        consumedRecv: new Set(),
+        seedPromise: null,
+      };
+      this.chains.set(keyId, entry);
+    }
+
+    entry.seedPromise = (async () => {
+      let seed = entry.rawSeed ? new Uint8Array(entry.rawSeed) : null;
+      if (entry.rawSeed) {
+        zeroizeBuffer(entry.rawSeed);
+        entry.rawSeed = null;
+      }
+      if (!seed) {
+        seed = await deriveInitialChainSeed(aesKey, keyId);
+      }
+      try {
+        const { sendChainKey, recvChainKey } = await deriveDirectionalChains(
+          seed,
+          this.role,
+          keyId
+        );
+        entry.sendChainKey = sendChainKey;
+        entry.recvChainKey = recvChainKey;
+      } finally {
+        zeroizeBuffer(seed);
+        entry.seedPromise = null;
+      }
+    })();
+
+    try {
+      await entry.seedPromise;
+      return entry;
+    } catch (err) {
+      this._clearEpochChain(keyId);
+      throw err;
+    }
   }
 
   _evictSkippedOverflow() {
@@ -198,24 +323,36 @@ export class SessionCipher {
     }
   }
 
-  setInitialKey(aesKey, chainKeyBytes = null) {
+  setInitialKey(aesKey, chainKeyBytes = null, options = {}) {
+    const nextRole =
+      options && Object.prototype.hasOwnProperty.call(options, 'role')
+        ? normalizeRole(options.role)
+        : this.role;
     this.destroy();
+    this.role = nextRole;
     this.keys.set('initial', aesKey);
     this.keyOrder.push('initial');
     this.activeKeyId = 'initial';
     if (chainKeyBytes instanceof Uint8Array && chainKeyBytes.byteLength === 32) {
+      const hasRole = Boolean(this.role);
       this.chains.set('initial', {
-        sendChainKey: new Uint8Array(chainKeyBytes),
-        recvChainKey: new Uint8Array(chainKeyBytes),
+        rawSeed: hasRole ? new Uint8Array(chainKeyBytes) : null,
+        sendChainKey: hasRole ? null : new Uint8Array(chainKeyBytes),
+        recvChainKey: hasRole ? null : new Uint8Array(chainKeyBytes),
         sendCounter: 0,
         recvCounter: 0,
+        consumedFloor: 0,
         consumedRecv: new Set(),
+        seedPromise: null,
       });
     }
   }
 
-  registerRatchetKey(keyId, aesKey, activate = true, chainKeyBytes = null) {
+  registerRatchetKey(keyId, aesKey, activate = true, chainKeyBytes = null, options = {}) {
     if (!keyId || !aesKey) return;
+    if (options && Object.prototype.hasOwnProperty.call(options, 'role')) {
+      this.role = normalizeRole(options.role);
+    }
     if (!this.keys.has(keyId)) {
       this.keyOrder.push(keyId);
     }
@@ -223,12 +360,16 @@ export class SessionCipher {
 
     if (chainKeyBytes instanceof Uint8Array && chainKeyBytes.byteLength === 32) {
       this._clearEpochChain(keyId);
+      const hasRole = Boolean(this.role);
       this.chains.set(keyId, {
-        sendChainKey: new Uint8Array(chainKeyBytes),
-        recvChainKey: new Uint8Array(chainKeyBytes),
+        rawSeed: hasRole ? new Uint8Array(chainKeyBytes) : null,
+        sendChainKey: hasRole ? null : new Uint8Array(chainKeyBytes),
+        recvChainKey: hasRole ? null : new Uint8Array(chainKeyBytes),
         sendCounter: 0,
         recvCounter: 0,
+        consumedFloor: 0,
         consumedRecv: new Set(),
+        seedPromise: null,
       });
     }
 
@@ -293,7 +434,13 @@ export class SessionCipher {
 
     const paddedPlaintext = padMessage512(plaintext);
     const iv = cryptoObj.getRandomValues(new Uint8Array(IV_LENGTH));
-    const aad = buildAadBytes({ ...meta, keyId, n, pn });
+    const aad = buildAadBytes({
+      ...meta,
+      keyId,
+      n,
+      pn,
+      senderRole: this.role,
+    });
 
     try {
       const oneTimeAesKey = await cryptoObj.subtle.importKey(
@@ -331,7 +478,7 @@ export class SessionCipher {
 
   /**
    * Tek kullanımlık mesaj anahtarıyla (ve MAX_SKIP=100 sıra dışı önbelleğiyle) mesajı çözer;
-   * kullanılan tek kullanımlık mesaj anahtarı silinir ve sıfırlanır (replay engellenir).
+   * kullanılan tek kullanımlık mesaj anahtarı silinir ve sıfırlanır (replay/reflection engellenir).
    * @param {string} ivBase64
    * @param {string} ctBase64
    * @param {{ id?: string, timestamp?: number, ttlMs?: number, keyId?: string, n?: number, pn?: number }} [meta]
@@ -352,13 +499,19 @@ export class SessionCipher {
     const targetPn =
       typeof meta.pn === 'number' && Number.isInteger(meta.pn) && meta.pn >= 0 ? meta.pn : 0;
 
-    if (epoch.consumedRecv.has(targetN)) {
+    if (targetN < epoch.consumedFloor || epoch.consumedRecv.has(targetN)) {
       throw new Error('Tek kullanımlık mesaj anahtarı zaten kullanıldı (replay engellendi).');
     }
 
     const iv = base64ToBytes(ivBase64);
     const ct = base64ToBytes(ctBase64);
-    const aad = buildAadBytes({ ...meta, keyId, n: targetN, pn: targetPn });
+    const aad = buildAadBytes({
+      ...meta,
+      keyId,
+      n: targetN,
+      pn: targetPn,
+      senderRole: getExpectedPeerRole(this.role),
+    });
 
     let messageKeyBytes = null;
     let consumedFromSkipCache = false;
@@ -431,6 +584,7 @@ export class SessionCipher {
           epoch.recvChainKey = tempChain;
           epoch.recvCounter = targetN + 1;
           epoch.consumedRecv.add(targetN);
+          this._pruneConsumedRecv(epoch);
           return unpadMessage512(new Uint8Array(decrypted));
         } catch (err) {
           for (const item of pendingSkipped) {
@@ -462,6 +616,7 @@ export class SessionCipher {
 
       this.skippedMessageKeys.delete(skipCacheKey);
       epoch.consumedRecv.add(targetN);
+      this._pruneConsumedRecv(epoch);
       return unpadMessage512(new Uint8Array(decrypted));
     } finally {
       if (messageKeyBytes && !consumedFromSkipCache) {
@@ -558,6 +713,7 @@ export class SessionCipher {
     this.prevSendCount = 0;
 
     for (const entry of this.chains.values()) {
+      zeroizeBuffer(entry.rawSeed);
       zeroizeBuffer(entry.sendChainKey);
       zeroizeBuffer(entry.recvChainKey);
       entry.consumedRecv.clear();

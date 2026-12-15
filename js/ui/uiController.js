@@ -59,6 +59,10 @@ export class UIController {
       cmdHardwareGateStatus: document.getElementById('cmdHardwareGateStatus'),
       cmdHardwareGateApproveBtn: document.getElementById('cmdHardwareGateApproveBtn'),
       cmdHardwareGateDenyBtn: document.getElementById('cmdHardwareGateDenyBtn'),
+      screenShareNoticeModal: document.getElementById('screenShareNoticeModal'),
+      screenShareNoticeDesc: document.getElementById('screenShareNoticeDesc'),
+      screenShareOpenBoardBtn: document.getElementById('screenShareOpenBoardBtn'),
+      screenShareNoticeOkBtn: document.getElementById('screenShareNoticeOkBtn'),
 
       connectionStateText: document.getElementById('connectionStateText'),
       rttIndicator: document.getElementById('rttIndicator'),
@@ -178,11 +182,14 @@ export class UIController {
       enableScreenShareBtn: document.getElementById('enableScreenShareBtn'),
       sasVerifyBtn: document.getElementById('sasVerifyBtn'),
       sasBadgeText: document.getElementById('sasBadgeText'),
+      sasStatusBadge: document.getElementById('sasStatusBadge'),
       sasInfoPopover: document.getElementById('sasInfoPopover'),
       sasPopoverEmojis: document.getElementById('sasPopoverEmojis'),
       sasRatchetMeta: document.getElementById('sasRatchetMeta'),
       sasSafetyNumberText: document.getElementById('sasSafetyNumberText'),
       sasCopySafetyBtn: document.getElementById('sasCopySafetyBtn'),
+      sasVerifyStateText: document.getElementById('sasVerifyStateText'),
+      sasMarkVerifiedBtn: document.getElementById('sasMarkVerifiedBtn'),
       disappearingTimerSelect: document.getElementById('disappearingTimerSelect'),
       chatMessages: document.getElementById('chatMessages'),
       chatEmptyState: document.getElementById('chatEmptyState'),
@@ -210,6 +217,7 @@ export class UIController {
     this.messageAckEls = new Map();
     this.messageRows = new Map();
     this.expiryTicker = null;
+    this._pendingAudioUnlockCleanup = null;
     this.copyFeedbackTimer = null;
     this.randomPinFeedbackTimer = null;
     this.pinCopyFeedbackTimer = null;
@@ -218,9 +226,16 @@ export class UIController {
     this.safetyCopyTimer = null;
     this.accessBannerTimer = null;
     this.pendingPermissionResolve = null;
+    this.screenShareNoticeState = {
+      open: false,
+      isStandalonePwa: false,
+      canUseVirtualBoard: false,
+      onOpenVirtualBoard: null,
+    };
     this.currentRatchetCount = 0;
     this.acceleratedRatchetActive = false;
     this.lastSasCopyableText = '';
+    this.sasVerified = false;
     this.lastMediaE2eeStatus = { mode: 'dtls-srtp', frameEncrypted: false };
     this.lastConnectionStateKey = 'idle';
     this.lastRttMs = null;
@@ -250,6 +265,7 @@ export class UIController {
     this._bindAlertClose();
     this._bindIosModal();
     this._bindPermissionModal();
+    this._bindScreenShareNoticeModal();
     this._bindSettingsModal();
     this._bindSasBadge();
     this._bindRoomCodeInput();
@@ -383,6 +399,7 @@ export class UIController {
     this.setKeyboardLayoutState(this.lastKbLayoutMode);
     this.setRttMs(this.lastRttMs);
     this._renderRatchetMeta();
+    this.setSasVerified(this.sasVerified);
     this.setMediaE2eeStatus(this.lastMediaE2eeStatus);
     this.updateMediaButtons(...this.lastMediaState);
     this.syncVideoFullscreenState();
@@ -406,6 +423,12 @@ export class UIController {
       this.setConnectionStatus('idle', t('statusReady'));
     } else if (this.lastConnectionStateKey === 'connected') {
       this.setConnectionStatus('connected', t('statusConnected'));
+    }
+
+    if (this.screenShareNoticeState.open && this.el.screenShareNoticeDesc) {
+      this.el.screenShareNoticeDesc.textContent = this.screenShareNoticeState.isStandalonePwa
+        ? t('screenShareUnsupportedPwaBody')
+        : t('screenShareUnsupportedMobileBody');
     }
   }
 
@@ -464,6 +487,75 @@ export class UIController {
     });
   }
 
+  _bindScreenShareNoticeModal() {
+    if (!this.el.screenShareNoticeModal) return;
+
+    this.el.screenShareNoticeOkBtn?.addEventListener('click', () => {
+      this.dismissScreenShareNotice();
+    });
+    this.el.screenShareOpenBoardBtn?.addEventListener('click', () => {
+      const handler = this.screenShareNoticeState.onOpenVirtualBoard;
+      this.dismissScreenShareNotice();
+      if (typeof handler === 'function') {
+        void handler();
+      }
+    });
+    this.el.screenShareNoticeModal.addEventListener('click', (event) => {
+      if (event.target === this.el.screenShareNoticeModal) {
+        this.dismissScreenShareNotice();
+      }
+    });
+  }
+
+  dismissScreenShareNotice() {
+    this.screenShareNoticeState = {
+      open: false,
+      isStandalonePwa: false,
+      canUseVirtualBoard: false,
+      onOpenVirtualBoard: null,
+    };
+    this.el.screenShareNoticeModal?.classList.add('hidden');
+  }
+
+  showScreenShareNoticeModal({
+    isStandalonePwa = false,
+    canUseVirtualBoard = false,
+    onOpenVirtualBoard = null,
+  } = {}) {
+    this.screenShareNoticeState = {
+      open: true,
+      isStandalonePwa: Boolean(isStandalonePwa),
+      canUseVirtualBoard: Boolean(canUseVirtualBoard),
+      onOpenVirtualBoard: typeof onOpenVirtualBoard === 'function' ? onOpenVirtualBoard : null,
+    };
+
+    if (this.el.screenShareNoticeDesc) {
+      this.el.screenShareNoticeDesc.textContent = isStandalonePwa
+        ? t('screenShareUnsupportedPwaBody')
+        : t('screenShareUnsupportedMobileBody');
+    }
+    if (this.el.screenShareOpenBoardBtn) {
+      this.el.screenShareOpenBoardBtn.classList.toggle(
+        'hidden',
+        !canUseVirtualBoard || typeof onOpenVirtualBoard !== 'function'
+      );
+    }
+
+    if (this.el.screenShareNoticeModal) {
+      this.el.screenShareNoticeModal.classList.remove('hidden');
+      window.requestAnimationFrame(() => {
+        this.el.screenShareNoticeOkBtn?.focus();
+      });
+    } else {
+      this.showAlert(
+        isStandalonePwa
+          ? t('screenShareUnsupportedPwaBody')
+          : t('screenShareUnsupportedMobileBody'),
+        'info'
+      );
+    }
+  }
+
   _bindSasBadge() {
     if (this.el.sasVerifyBtn && this.el.sasInfoPopover) {
       this.el.sasVerifyBtn.addEventListener('click', () => {
@@ -520,6 +612,37 @@ export class UIController {
         }
       });
     }
+
+    if (this.el.sasMarkVerifiedBtn) {
+      this.el.sasMarkVerifiedBtn.addEventListener('click', () => {
+        this.setSasVerified(!this.sasVerified);
+      });
+    }
+  }
+
+  setSasVerified(verified) {
+    this.sasVerified = Boolean(verified);
+    if (this.el.sasVerifyBtn) {
+      this.el.sasVerifyBtn.classList.toggle('is-verified', this.sasVerified);
+    }
+    if (this.el.sasStatusBadge) {
+      this.el.sasStatusBadge.textContent = this.sasVerified
+        ? t('sasVerifiedShort')
+        : t('sasUnverifiedShort');
+    }
+    if (this.el.sasVerifyStateText) {
+      this.el.sasVerifyStateText.textContent = this.sasVerified
+        ? t('sasStatusVerified')
+        : t('sasStatusUnverified');
+      this.el.sasVerifyStateText.classList.toggle('is-verified', this.sasVerified);
+    }
+    if (this.el.sasMarkVerifiedBtn) {
+      this.el.sasMarkVerifiedBtn.setAttribute('aria-pressed', String(this.sasVerified));
+      this.el.sasMarkVerifiedBtn.classList.toggle('is-verified', this.sasVerified);
+      this.el.sasMarkVerifiedBtn.textContent = this.sasVerified
+        ? t('btnUnmarkSasVerified')
+        : t('btnMarkSasVerified');
+    }
   }
 
   setMediaE2eeStatus(status = { mode: 'dtls-srtp', frameEncrypted: false }) {
@@ -547,6 +670,7 @@ export class UIController {
         safetyNumber || '----- ----- ----- ----- ----- ----- ----- ----- ----- ----- ----- -----';
     }
     this.lastSasCopyableText = copyableText || safetyNumber || formatted || '';
+    this.setSasVerified(false);
     if (this.el.sasVerifyBtn) {
       this.el.sasVerifyBtn.classList.remove('hidden');
     }
@@ -597,6 +721,7 @@ export class UIController {
         '----- ----- ----- ----- ----- ----- ----- ----- ----- ----- ----- -----';
     }
     this.acceleratedRatchetActive = false;
+    this.setSasVerified(false);
     this.setRatchetGeneration(0);
   }
 
@@ -1401,6 +1526,13 @@ export class UIController {
     }
   }
 
+  _clearPendingAudioUnlock() {
+    if (typeof this._pendingAudioUnlockCleanup === 'function') {
+      this._pendingAudioUnlockCleanup();
+      this._pendingAudioUnlockCleanup = null;
+    }
+  }
+
   _playMediaElement(videoEl, { allowGestureUnlock = false, hasAudio = true } = {}) {
     if (!videoEl || typeof videoEl.play !== 'function') return;
     try {
@@ -1419,13 +1551,17 @@ export class UIController {
                 'info'
               );
             }
+            this._clearPendingAudioUnlock();
             const unlock = () => {
-              document.removeEventListener('pointerdown', unlock, true);
-              document.removeEventListener('keydown', unlock, true);
+              this._clearPendingAudioUnlock();
               if (videoEl.srcObject) {
                 videoEl.muted = false;
                 void videoEl.play().catch(() => {});
               }
+            };
+            this._pendingAudioUnlockCleanup = () => {
+              document.removeEventListener('pointerdown', unlock, true);
+              document.removeEventListener('keydown', unlock, true);
             };
             document.addEventListener('pointerdown', unlock, { once: true, capture: true });
             document.addEventListener('keydown', unlock, { once: true, capture: true });
@@ -2043,7 +2179,12 @@ export class UIController {
 
         const link = document.createElement('a');
         link.href = transfer.downloadUrl;
-        link.download = transfer.name;
+        const safeDownloadName =
+          String(transfer.name || 'dosya')
+            .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\\/]+/g, '_')
+            .replace(/^\.+/, '')
+            .slice(0, 180) || 'dosya';
+        link.download = safeDownloadName;
         link.className = 'transfer-download-link';
         link.textContent = 'Dosyayı Kaydet';
         row.actionSlot.appendChild(link);
@@ -2054,9 +2195,11 @@ export class UIController {
   }
 
   resetAll() {
+    this._clearPendingAudioUnlock();
     void this.exitVideoFullscreen();
     this.setSessionDestroyVisible(false);
     this.dismissPermissionPrompt();
+    this.dismissScreenShareNotice();
     this.el.settingsModal?.classList.add('hidden');
     this.el.iosInstallModal?.classList.add('hidden');
     this.hideAlert();

@@ -1,8 +1,12 @@
 const BURNED_KEYS_STORAGE_KEY = 'burned_keys';
 
+function getStorage() {
+  return globalThis.localStorage || globalThis.window?.localStorage || null;
+}
+
 function readBurnedKeysArray() {
   try {
-    const raw = window.localStorage.getItem(BURNED_KEYS_STORAGE_KEY);
+    const raw = getStorage()?.getItem(BURNED_KEYS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : [];
@@ -14,7 +18,7 @@ function readBurnedKeysArray() {
 function writeBurnedKeysArray(list) {
   const bounded = Array.isArray(list) ? list.slice(-200) : [];
   try {
-    window.localStorage.setItem(BURNED_KEYS_STORAGE_KEY, JSON.stringify(bounded));
+    getStorage()?.setItem(BURNED_KEYS_STORAGE_KEY, JSON.stringify(bounded));
   } catch {
     // localStorage erişilemiyorsa sessiz geç
   }
@@ -26,12 +30,13 @@ function writeBurnedKeysArray(list) {
  * @returns {Promise<string>}
  */
 export async function computeKeyHash(bufferOrBytes) {
-  if (!window.crypto || !window.crypto.subtle) {
+  const cryptoObj = globalThis.crypto || globalThis.window?.crypto;
+  if (!cryptoObj || !cryptoObj.subtle) {
     throw new Error('SHA-256 hesaplaması için Web Crypto API gereklidir.');
   }
   const bytes =
     bufferOrBytes instanceof Uint8Array ? bufferOrBytes : new Uint8Array(bufferOrBytes);
-  const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+  const digest = await cryptoObj.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 

@@ -10,14 +10,30 @@ import {
 } from '../crypto/keyCrypto.js';
 import { t } from '../i18n.js';
 
-const RELAY_A_URLS = [
+export const RELAY_A_URLS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker-cn.emqx.io:8084/mqtt',
 ];
-const RELAY_B_URLS = [
+export const RELAY_B_URLS = [
   'wss://broker.hivemq.com:8884/mqtt',
-  'wss://broker-cn.emqx.io:8084/mqtt',
 ];
+
+function getRootDomain(hostname) {
+  const parts = String(hostname || '').toLowerCase().split('.').filter(Boolean);
+  return parts.length >= 2 ? parts.slice(-2).join('.') : parts.join('.');
+}
+
+export function areRelayPoolsIndependent(poolA = RELAY_A_URLS, poolB = RELAY_B_URLS) {
+  if (!Array.isArray(poolA) || !Array.isArray(poolB) || poolA.length === 0 || poolB.length === 0) {
+    return false;
+  }
+  const domainsA = new Set(poolA.map((u) => getRootDomain(new URL(u).hostname)));
+  const domainsB = new Set(poolB.map((u) => getRootDomain(new URL(u).hostname)));
+  for (const domain of domainsB) {
+    if (domainsA.has(domain)) return false;
+  }
+  return true;
+}
 
 const CONNECT_TIMEOUT_MS = 12000;
 const SUBACK_TIMEOUT_MS = 1500;
@@ -29,6 +45,52 @@ const SEAT_GRANT_PROBE_INTERVAL_MS = 1000;
 const SEAT_GRANT_TIMEOUT_MS = 25000;
 const MAX_OFFER_AGE_MS = 5 * 60 * 1000;
 const INTRUSION_ALERT_COOLDOWN_MS = 4000;
+export const MAX_MQTT_PACKET_BYTES = 512 * 1024; // Tek MQTT paketi üst sınırı (512 KB)
+export const MAX_MQTT_RX_BUFFER_BYTES = 1024 * 1024; // RX tampon üst sınırı (1 MB)
+export const MAX_PENDING_SPLIT_PARTS = 32;
+const MAX_SEEN_NONCES = 256;
+
+function getCrypto() {
+  const cryptoObj = globalThis.crypto || globalThis.window?.crypto;
+  if (!cryptoObj || !cryptoObj.randomUUID) {
+    throw new Error('Web Crypto API kullanılabilir değil.');
+  }
+  return cryptoObj;
+}
+
+function setBoundedSplitPart(partsMap, key, expectedPartType, bodyBytes) {
+  let entry = partsMap.get(key);
+  if (!entry) {
+    if (partsMap.size >= MAX_PENDING_SPLIT_PARTS) {
+      const oldestKey = partsMap.keys().next().value;
+      const oldest = partsMap.get(oldestKey);
+      oldest?.bodyA?.fill(0);
+      oldest?.bodyB?.fill(0);
+      partsMap.delete(oldestKey);
+    }
+    entry = { bodyA: null, bodyB: null };
+    partsMap.set(key, entry);
+  }
+  if (expectedPartType === 1) {
+    entry.bodyA?.fill(0);
+    entry.bodyA = bodyBytes;
+  } else {
+    entry.bodyB?.fill(0);
+    entry.bodyB = bodyBytes;
+  }
+  return entry;
+}
+
+function recordBoundedItem(set, value, maxSize = MAX_SEEN_NONCES) {
+  if (!value) return false;
+  if (set.has(value)) return true;
+  if (set.size >= maxSize) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+  set.add(value);
+  return false;
+}
 
 /**
  * Katılımcının Host tarafından gelen şifreli paket (room-locked-reject / room-seat-grant)
@@ -229,7 +291,7 @@ function buildPublishPacket(topic, payloadBytes, retain = false) {
   return packet;
 }
 
-class MqttWsClient {
+export class MqttWsClient {
   constructor() {
     this.ws = null;
     this.pingTimer = null;
@@ -306,16 +368,23 @@ class MqttWsClient {
           failConnect(new Error('Bağlantı iptal edildi.'));
           return;
         }
-        const clientId = `kh2-${window.crypto.randomUUID().slice(0, 15)}`;
+        const clientId = `kh2-${getCrypto().randomUUID().slice(0, 15)}`;
         ws.send(buildConnectPacket(clientId));
       };
 
       ws.onmessage = (event) => {
         if (this.isEnded || !(event.data instanceof ArrayBuffer)) return;
         const chunk = new Uint8Array(event.data);
+        if (chunk.length > MAX_MQTT_PACKET_BYTES || this.rxBuffer.length + chunk.length > MAX_MQTT_RX_BUFFER_BYTES) {
+          this.rxBuffer.fill(0);
+          this.rxBuffer = new Uint8Array(0);
+          this.end(true);
+          return;
+        }
         const merged = new Uint8Array(this.rxBuffer.length + chunk.length);
         merged.set(this.rxBuffer, 0);
         merged.set(chunk, this.rxBuffer.length);
+        this.rxBuffer.fill(0);
         this.rxBuffer = merged;
         this._drainPackets();
       };
@@ -355,18 +424,28 @@ class MqttWsClient {
         remainingLength += (encodedByte & 127) * multiplier;
         if ((encodedByte & 128) === 0) break;
         multiplier *= 128;
-        if (multiplier > 128 * 128 * 128) {
+        if (multiplier > 128 * 128 * 128 || remainingLength > MAX_MQTT_PACKET_BYTES) {
+          this.rxBuffer.fill(0);
           this.rxBuffer = new Uint8Array(0);
+          this.end(true);
           return;
         }
       }
 
       if (!hasFullHeader) return;
+      if (remainingLength > MAX_MQTT_PACKET_BYTES) {
+        this.rxBuffer.fill(0);
+        this.rxBuffer = new Uint8Array(0);
+        this.end(true);
+        return;
+      }
       const totalPacketLength = offset + remainingLength;
       if (this.rxBuffer.length < totalPacketLength) return;
 
       const packet = this.rxBuffer.slice(0, totalPacketLength);
-      this.rxBuffer = this.rxBuffer.slice(totalPacketLength);
+      const rest = this.rxBuffer.slice(totalPacketLength);
+      this.rxBuffer.fill(0);
+      this.rxBuffer = rest;
       this._handlePacket(packet, offset);
     }
   }
@@ -479,6 +558,10 @@ class MqttWsClient {
     this.messageHandlers.clear();
     this.onConnAck = null;
     this.onCloseCallback = null;
+    if (this.rxBuffer.length > 0) {
+      this.rxBuffer.fill(0);
+      this.rxBuffer = new Uint8Array(0);
+    }
 
     if (this.ws) {
       const closingWs = this.ws;
@@ -507,6 +590,8 @@ export class PinBridgeSession {
     this.countdownTimer = null;
     this.republishTimer = null;
     this.probeTimer = null;
+    this.seatGrantTimers = [];
+    this.extraWatchdogReassembler = null;
     this.canceled = false;
     this.roomLocked = false;
     this.hostParticipantId = '';
@@ -641,6 +726,7 @@ export class PinBridgeSession {
               // Yabancı veya anahtarsız gürültü yoksayılır
             }
           });
+          this.extraWatchdogReassembler = extraProbeReassembler;
           this.clientA.subscribe(nextTopics.probeTopicA, (payload) => {
             if (this.canceled || !this.roomLocked) {
               extraProbeReassembler.clear();
@@ -673,6 +759,11 @@ export class PinBridgeSession {
     if (this.probeTimer !== null) {
       clearInterval(this.probeTimer);
       this.probeTimer = null;
+    }
+    if (Array.isArray(this.seatGrantTimers)) {
+      while (this.seatGrantTimers.length > 0) {
+        clearTimeout(this.seatGrantTimers.pop());
+      }
     }
   }
 
@@ -742,7 +833,7 @@ export class PinBridgeSession {
   }) {
     this.canceled = false;
     this.roomLocked = false;
-    this.hostParticipantId = participantId || window.crypto.randomUUID();
+    this.hostParticipantId = participantId || getCrypto().randomUUID();
     this.lockedPeerParticipantId = '';
     this.lockedPeerEcdhPub = '';
     this.watchdogRoomCode = roomCode;
@@ -805,6 +896,7 @@ export class PinBridgeSession {
       let lastProbePublishAt = 0;
       const answerParts = new Map();
       const pendingAnswerPackets = [];
+      const seenAnswerNonces = new Set();
 
       const clearAnswerParts = () => {
         answerParts.forEach((entry) => {
@@ -845,6 +937,9 @@ export class PinBridgeSession {
             if (this.roomLocked) {
               try {
                 const rogueAnswer = await decryptHandshakePacket(reconstructed, compositeSecret);
+                if (recordBoundedItem(seenAnswerNonces, String(rogueAnswer?.sessionNonce || ''))) {
+                  continue;
+                }
                 const roguePid = String(rogueAnswer?.participantId || rogueAnswer?.ecdhPub || '');
                 if (
                   roguePid &&
@@ -888,6 +983,9 @@ export class PinBridgeSession {
               if (!answerBundle || answerBundle.type !== 'answer' || typeof answerBundle.sdp !== 'string') {
                 continue;
               }
+              if (recordBoundedItem(seenAnswerNonces, String(answerBundle.sessionNonce || ''))) {
+                continue;
+              }
 
               const peerPid = String(answerBundle.participantId || answerBundle.ecdhPub || '');
               const peerEcdhPub = String(answerBundle.ecdhPub || '');
@@ -903,16 +1001,18 @@ export class PinBridgeSession {
 
               // Yetkili 2. kişiye şifreli koltuk onayını art arda yayınla (3. kişiler bunu alamaz)
               void this._publishSeatGrant(topics, peerPid, peerEcdhPub);
-              window.setTimeout(() => {
-                if (!this.canceled && this.roomLocked) {
-                  void this._publishSeatGrant(topics, peerPid, peerEcdhPub);
-                }
-              }, 350);
-              window.setTimeout(() => {
-                if (!this.canceled && this.roomLocked) {
-                  void this._publishSeatGrant(topics, peerPid, peerEcdhPub);
-                }
-              }, 850);
+              this.seatGrantTimers.push(
+                globalThis.setTimeout(() => {
+                  if (!this.canceled && this.roomLocked) {
+                    void this._publishSeatGrant(topics, peerPid, peerEcdhPub);
+                  }
+                }, 350),
+                globalThis.setTimeout(() => {
+                  if (!this.canceled && this.roomLocked) {
+                    void this._publishSeatGrant(topics, peerPid, peerEcdhPub);
+                  }
+                }, 850)
+              );
 
               resolve({
                 answerBundle,
@@ -955,17 +1055,12 @@ export class PinBridgeSession {
           return;
         }
 
-        let entry = answerParts.get(parsed.splitIdHex);
-        if (!entry) {
-          entry = { bodyA: null, bodyB: null };
-          answerParts.set(parsed.splitIdHex, entry);
-        }
-
-        if (expectedPartType === 1) {
-          entry.bodyA = parsed.body;
-        } else {
-          entry.bodyB = parsed.body;
-        }
+        const entry = setBoundedSplitPart(
+          answerParts,
+          parsed.splitIdHex,
+          expectedPartType,
+          parsed.body
+        );
 
         if (!entry.bodyA || !entry.bodyB) {
           return;
@@ -1123,7 +1218,7 @@ export class PinBridgeSession {
   }) {
     this.canceled = false;
     this.roomLocked = false;
-    const localPid = participantId || window.crypto.randomUUID();
+    const localPid = participantId || getCrypto().randomUUID();
 
     const currentWindow = getUtcTimeWindow(0);
     const windowOffsetMs = Date.now() % (10 * 60 * 1000);
@@ -1429,17 +1524,12 @@ export class PinBridgeSession {
         }
 
         const partKey = `${candidate.topicHash}:${parsed.splitIdHex}`;
-        let entry = offerParts.get(partKey);
-        if (!entry) {
-          entry = { bodyA: null, bodyB: null };
-          offerParts.set(partKey, entry);
-        }
-
-        if (expectedPartType === 1) {
-          entry.bodyA = parsed.body;
-        } else {
-          entry.bodyB = parsed.body;
-        }
+        const entry = setBoundedSplitPart(
+          offerParts,
+          partKey,
+          expectedPartType,
+          parsed.body
+        );
 
         if (!entry.bodyA || !entry.bodyB) {
           return;
@@ -1505,6 +1595,11 @@ export class PinBridgeSession {
     this.lockedPeerParticipantId = '';
     this.lockedPeerEcdhPub = '';
     this._clearTimers();
+
+    if (this.extraWatchdogReassembler) {
+      this.extraWatchdogReassembler.clear();
+      this.extraWatchdogReassembler = null;
+    }
 
     this.pendingClients.forEach((pending) => {
       try {

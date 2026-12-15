@@ -41,12 +41,25 @@ function bytesToBase64(bytes) {
 }
 
 function base64ToBytes(base64) {
-  const binary = atob(base64);
+  if (typeof base64 !== 'string' || base64.length === 0 || base64.length % 4 === 1) {
+    throw new Error('ECDH açık anahtar Base64 biçimi geçersiz.');
+  }
+  let binary;
+  try {
+    binary = atob(base64);
+  } catch {
+    throw new Error('ECDH açık anahtarı Base64 çözülemedi.');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+function isValidP384RawPublicKeyBytes(bytes) {
+  // Uncompressed NIST P-384 point: 0x04 || X(48B) || Y(48B) = 97 bytes
+  return bytes instanceof Uint8Array && bytes.byteLength === 97 && bytes[0] === 0x04;
 }
 
 /**
@@ -158,7 +171,7 @@ export class EcdhRatchet {
         name: 'ECDH',
         namedCurve: 'P-384',
       },
-      true,
+      false,
       ['deriveBits', 'deriveKey']
     );
 
@@ -196,6 +209,9 @@ export class EcdhRatchet {
     }
 
     const peerPubBytes = this._trackBuffer(base64ToBytes(peerPubBase64));
+    if (!isValidP384RawPublicKeyBytes(peerPubBytes)) {
+      throw new Error('Karşı tarafın ECDH P-384 açık anahtar noktası geçersiz.');
+    }
     const peerPublicKey = await cryptoObj.subtle.importKey(
       'raw',
       peerPubBytes,
@@ -267,7 +283,7 @@ export class EcdhRatchet {
       'raw',
       rawSessionBytes,
       { name: 'AES-GCM', length: 256 },
-      true,
+      false,
       ['encrypt', 'decrypt']
     );
 
@@ -300,7 +316,7 @@ export class EcdhRatchet {
         name: 'ECDH',
         namedCurve: 'P-384',
       },
-      true,
+      false,
       ['deriveBits', 'deriveKey']
     );
     const rawPub = this._trackBuffer(
@@ -326,7 +342,7 @@ export class EcdhRatchet {
           name: 'ECDH',
           namedCurve: 'P-384',
         },
-        true,
+        false,
         ['deriveBits', 'deriveKey']
       );
       const rawPub = this._trackBuffer(

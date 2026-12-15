@@ -1662,6 +1662,8 @@ body.has-secure-keyboard .video-stage.is-pseudo-fullscreen .stage-live-chat {
 .sas-badge {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   min-height: 36px;
   padding: 4px 10px;
   border-radius: 0px;
@@ -1678,6 +1680,36 @@ body.has-secure-keyboard .video-stage.is-pseudo-fullscreen .stage-live-chat {
 .sas-badge:hover {
   background-color: #ffffff;
   color: #000000;
+}
+
+.sas-status-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid #777777;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #cccccc;
+  background-color: #000000;
+}
+
+.sas-badge:hover .sas-status-tag {
+  border-color: #000000;
+  color: #ffffff;
+  background-color: #000000;
+}
+
+.sas-badge.is-verified .sas-status-tag {
+  border-color: #ffffff;
+  background-color: #ffffff;
+  color: #000000;
+}
+
+.sas-badge.is-verified:hover .sas-status-tag {
+  border-color: #000000;
+  background-color: #000000;
+  color: #ffffff;
 }
 
 .sas-popover {
@@ -2959,6 +2991,35 @@ body.has-secure-keyboard .chat-messages {
   letter-spacing: 0.04em;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.sas-verify-footer {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid #333333;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sas-verify-state {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: #cccccc;
+}
+
+.sas-verify-state.is-verified {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.btn-sas-confirm.is-verified {
+  background-color: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
 }
 
 /* =========================================================================

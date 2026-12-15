@@ -54,7 +54,17 @@ let stegoSecretFile = null;
 let generatedHostPinActive = false;
 let generatedHostPinAutoCopied = false;
 let isProgrammaticPinSet = false;
+let disconnectGraceTimer = null;
 const sessionKeyHashes = new Set();
+
+const DISCONNECT_GRACE_MS = 6000;
+
+function clearDisconnectGraceTimer() {
+  if (disconnectGraceTimer !== null) {
+    clearTimeout(disconnectGraceTimer);
+    disconnectGraceTimer = null;
+  }
+}
 
 let deferredInstallPrompt = null;
 
@@ -441,6 +451,9 @@ const antiCapture = new AntiCaptureShield({
       return false;
     }
     if (ui.el.cmdHardwareGateModal && !ui.el.cmdHardwareGateModal.classList.contains('hidden')) {
+      return false;
+    }
+    if (ui.el.screenShareNoticeModal && !ui.el.screenShareNoticeModal.classList.contains('hidden')) {
       return false;
     }
     if (ui.el.legalConsentModal && !ui.el.legalConsentModal.classList.contains('hidden')) {
@@ -867,8 +880,33 @@ const peerManager = new PeerConnectionManager({
     if (state === 'connecting') {
       ui.setConnectionStatus('gathering', t('statusConnecting'));
     } else if (state === 'connected') {
-      completeTunnelConnection();
-    } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+      clearDisconnectGraceTimer();
+      if (peerConnectedOnce) {
+        ui.setConnectionStatus('connected', t('statusConnected'));
+      } else {
+        completeTunnelConnection();
+      }
+    } else if (state === 'disconnected') {
+      if (peerConnectedOnce) {
+        ui.setConnectionStatus('gathering', t('statusConnecting'));
+        peerManager.tryIceRestart();
+        if (disconnectGraceTimer === null) {
+          disconnectGraceTimer = window.setTimeout(() => {
+            disconnectGraceTimer = null;
+            if (!isTerminating && peerConnectedOnce && !peerManager.isTunnelConnected()) {
+              destroySession(
+                'P2P bağlantısı kesildi. Güvenlik gereği oturum imha edildi ve anahtar belleği sıfırlandı.',
+                'error'
+              );
+            }
+          }, DISCONNECT_GRACE_MS);
+        }
+      } else {
+        ui.setConnectionStatus('error', t('statusError'));
+        ui.setRttMs(null);
+      }
+    } else if (state === 'failed' || state === 'closed') {
+      clearDisconnectGraceTimer();
       if (peerConnectedOnce) {
         destroySession(
           'P2P bağlantısı kesildi. Güvenlik gereği oturum imha edildi ve anahtar belleği sıfırlandı.',
@@ -902,6 +940,7 @@ const peerManager = new PeerConnectionManager({
 function destroySession(alertMessage = '', alertLevel = 'info', silent = false) {
   if (isTerminating) return;
   isTerminating = true;
+  clearDisconnectGraceTimer();
 
   try {
     chatFeature.sendSessionEndSignal();
@@ -932,6 +971,7 @@ function destroySession(alertMessage = '', alertLevel = 'info', silent = false) 
 
   // RAM Zeroization: ECDH ve SessionCipher anahtar belleklerinin üzerine rastgele veri yaz
   ecdhRatchet.zeroize();
+  sessionCipher.setRole(null);
   sessionCipher.destroy();
   chatFeature.setSessionCipher(sessionCipher);
   chatFeature.setEcdhRatchet(ecdhRatchet);
@@ -975,6 +1015,33 @@ function destroySession(alertMessage = '', alertLevel = 'info', silent = false) 
   }
 
   isTerminating = false;
+}
+
+function resetHandshakeRuntime({ refreshCodeAndPin = false } = {}) {
+  clearDisconnectGraceTimer();
+  closePinBridgeImmediately();
+  burnKeyHashes(sessionKeyHashes);
+  sessionKeyHashes.clear();
+  ecdhRatchet.zeroize();
+  sessionCipher.setRole(null);
+  sessionCipher.destroy();
+  antiCapture.clearAutoLockState();
+  antiCapture.clearCurtain();
+  antiCapture.setSessionId('BEKLENIYOR');
+  mediaCall.stopLocalMedia();
+  hardwareGate.resetSessionGate();
+  peerManager.close();
+  ui.clearSasFingerprint();
+  ui.setSessionDestroyVisible(false);
+  pendingIntrusionReason = '';
+  deferredMediaStartedForSession = false;
+  hasActiveRemoteMedia = false;
+  activeSessionMode = 'data-only';
+  localParticipantId = '';
+  activeSessionCode = '';
+  if (refreshCodeAndPin) {
+    refreshHostRoomCode();
+  }
 }
 
 // Oda Kodunu Panoya Kopyala
@@ -1254,7 +1321,7 @@ ui.el.pinHostForm.addEventListener('submit', async (event) => {
     });
     zeroizeBuffer(sharedKeyBytes);
 
-    sessionCipher.setInitialKey(aesKey, chainKeyBytes);
+    sessionCipher.setInitialKey(aesKey, chainKeyBytes, { role: 'initiator' });
     zeroizeBuffer(chainKeyBytes);
     await peerManager.setMediaEncryptionKey(mediaKeyBytes);
     zeroizeBuffer(mediaKeyBytes);
@@ -1280,26 +1347,7 @@ ui.el.pinHostForm.addEventListener('submit', async (event) => {
     }
     const wasCanceled = (bridge.canceled || error?.isCanceled) && !peerConnectedOnce;
     const isGateCut = Boolean(error?.isHardwareGateCut);
-    closePinBridgeImmediately();
-    burnKeyHashes(sessionKeyHashes);
-    sessionKeyHashes.clear();
-    ecdhRatchet.zeroize();
-    sessionCipher.destroy();
-    antiCapture.clearAutoLockState();
-    antiCapture.clearCurtain();
-    antiCapture.setSessionId('BEKLENIYOR');
-    mediaCall.stopLocalMedia();
-    hardwareGate.resetSessionGate();
-    peerManager.close();
-    ui.clearSasFingerprint();
-    ui.setSessionDestroyVisible(false);
-    pendingIntrusionReason = '';
-    deferredMediaStartedForSession = false;
-    hasActiveRemoteMedia = false;
-    activeSessionMode = 'data-only';
-    localParticipantId = '';
-    activeSessionCode = '';
-    refreshHostRoomCode();
+    resetHandshakeRuntime({ refreshCodeAndPin: true });
 
     ui.setPinHostBusy(false);
     populateAutoRandomPassphrase();
@@ -1318,26 +1366,7 @@ ui.el.pinHostForm.addEventListener('submit', async (event) => {
 
 // Oda Kur İptal
 ui.el.pinHostCancelBtn.addEventListener('click', () => {
-  closePinBridgeImmediately();
-  burnKeyHashes(sessionKeyHashes);
-  sessionKeyHashes.clear();
-  ecdhRatchet.zeroize();
-  sessionCipher.destroy();
-  antiCapture.clearAutoLockState();
-  antiCapture.clearCurtain();
-  antiCapture.setSessionId('BEKLENIYOR');
-  mediaCall.stopLocalMedia();
-  hardwareGate.resetSessionGate();
-  peerManager.close();
-  ui.clearSasFingerprint();
-  ui.setSessionDestroyVisible(false);
-  pendingIntrusionReason = '';
-  deferredMediaStartedForSession = false;
-  hasActiveRemoteMedia = false;
-  activeSessionMode = 'data-only';
-  localParticipantId = '';
-  activeSessionCode = '';
-  refreshHostRoomCode();
+  resetHandshakeRuntime({ refreshCodeAndPin: true });
   ui.setPinHostBusy(false);
   populateAutoRandomPassphrase();
   ui.setConnectionStatus('idle', t('statusReady'));
@@ -1428,7 +1457,7 @@ ui.el.pinJoinForm.addEventListener('submit', async (event) => {
         });
         zeroizeBuffer(sharedKeyBytes);
 
-        sessionCipher.setInitialKey(aesKey, chainKeyBytes);
+        sessionCipher.setInitialKey(aesKey, chainKeyBytes, { role: 'responder' });
         zeroizeBuffer(chainKeyBytes);
         await peerManager.setMediaEncryptionKey(mediaKeyBytes);
         zeroizeBuffer(mediaKeyBytes);
@@ -1462,25 +1491,7 @@ ui.el.pinJoinForm.addEventListener('submit', async (event) => {
     const isGateCut = Boolean(error?.isHardwareGateCut);
     const isRoomLocked = Boolean(error?.isRoomLocked);
     joinSeatAuthorized = true;
-    pendingIntrusionReason = '';
-    deferredMediaStartedForSession = false;
-    hasActiveRemoteMedia = false;
-    activeSessionMode = 'data-only';
-    closePinBridgeImmediately();
-    burnKeyHashes(sessionKeyHashes);
-    sessionKeyHashes.clear();
-    ecdhRatchet.zeroize();
-    sessionCipher.destroy();
-    antiCapture.clearAutoLockState();
-    antiCapture.clearCurtain();
-    antiCapture.setSessionId('BEKLENIYOR');
-    mediaCall.stopLocalMedia();
-    hardwareGate.resetSessionGate();
-    peerManager.close();
-    ui.clearSasFingerprint();
-    ui.setSessionDestroyVisible(false);
-    localParticipantId = '';
-    activeSessionCode = '';
+    resetHandshakeRuntime({ refreshCodeAndPin: false });
 
     ui.setPinJoinBusy(false, '');
     ui.setConnectionStatus(
@@ -1501,25 +1512,7 @@ ui.el.pinJoinForm.addEventListener('submit', async (event) => {
 // Odaya Katıl İptal
 ui.el.pinJoinCancelBtn.addEventListener('click', () => {
   joinSeatAuthorized = true;
-  pendingIntrusionReason = '';
-  deferredMediaStartedForSession = false;
-  hasActiveRemoteMedia = false;
-  activeSessionMode = 'data-only';
-  localParticipantId = '';
-  closePinBridgeImmediately();
-  burnKeyHashes(sessionKeyHashes);
-  sessionKeyHashes.clear();
-  ecdhRatchet.zeroize();
-  sessionCipher.destroy();
-  antiCapture.clearAutoLockState();
-  antiCapture.clearCurtain();
-  antiCapture.setSessionId('BEKLENIYOR');
-  mediaCall.stopLocalMedia();
-  hardwareGate.resetSessionGate();
-  peerManager.close();
-  ui.clearSasFingerprint();
-  ui.setSessionDestroyVisible(false);
-  activeSessionCode = '';
+  resetHandshakeRuntime({ refreshCodeAndPin: false });
   ui.setPinJoinBusy(false, '');
   ui.setConnectionStatus('idle', t('statusReady'));
   ui.showAlert('Odaya katılım iptal edildi.', 'info');
@@ -1575,15 +1568,28 @@ const handleScreenShareToggle = async () => {
     );
     if (result && result.hardwareCut) {
       ui.showAlert(HARDWARE_GATE_CUT_MESSAGE, 'info');
+    } else if (result && result.unsupportedOnMobile) {
+      ui.showScreenShareNoticeModal({
+        isStandalonePwa: Boolean(result.isStandalonePwa),
+        canUseVirtualBoard: Boolean(result.canUseVirtualBoard),
+        onOpenVirtualBoard: async () => {
+          try {
+            await mediaCall.startVirtualScreenShare(
+              peerManager.getVideoSender(),
+              ui.el.virtualBoardCanvas
+            );
+            syncMediaButtonStates();
+          } catch (boardError) {
+            ui.showAlert(boardError?.message || t('screenShareStartError'), 'error');
+          }
+        },
+      });
     } else if (result && result.active && result.virtual) {
-      ui.showAlert(
-        'Tarayıcı yerel ekran yakalamayı kısıtladığı için Canlı Sunum & Çizim Tahtası (Sanal Ekran) akışı başlatıldı.',
-        'info'
-      );
+      ui.showAlert(t('alertVirtualBoardFallback'), 'info');
     }
     syncMediaButtonStates();
   } catch (error) {
-    ui.showAlert(error?.message || 'Ekran paylaşımı başlatılamadı.', 'error');
+    ui.showAlert(error?.message || t('screenShareStartError'), 'error');
   }
 };
 

@@ -27,7 +27,7 @@
 
 - **Güvenlik Doğrulaması (SAS):** Sohbet açıldığında üst çubuktaki **4 Emoji** ve **60 Haneli Güvenlik Numarası**nı karşı tarafla sesli veya başka bir kanaldan karşılaştırın; birebir aynıysa ECDH anahtar değişiminin eşleştiğini doğrulayabilirsiniz.
 - **2 Kişi Sınırı:** Bir odaya yalnızca 2 kişi katılabilir. Üçüncü bir kişi aynı oda kodu ve parola ile erişmeye çalışırsa bağlantısı engellenir, her iki tarafa uyarı gelir ve anahtar yenileme aralığı hızlandırılır.
-- **Süreli İmha & Dosya Transferi:** Mesajlar için kendini imha süresi (10 sn / 30 sn / 1 dk) seçebilir, şifreli DataChannel üzerinden 100 MB'a kadar dosya gönderebilirsiniz. Normal görsellerin EXIF/GPS metaverileri gönderim öncesi temizlenir; isteğe bağlı PNG LSB steganografi aracı da kullanılabilir.
+- **Süreli İmha & Dosya Transferi:** Mesajlar için kendini imha süresi (10 sn / 30 sn / 1 dk) seçebilir, şifreli DataChannel üzerinden 100 MB'a kadar SHA-256 bütünlük doğrulamalı dosya gönderebilirsiniz. Normal görsellerin EXIF/GPS metaverileri gönderim öncesi temizlenir; isteğe bağlı PNG LSB steganografi aracı da kullanılabilir.
 - **Ses Maskeleme, Düşük Veri Modu & Gizlilik Kalkanı:** Görüşme sırasında sesi kalın/ince/robotik profile maskeleyebilir, zayıf bağlantılarda `[ LOW_DATA_MODE ]` ile video bit hızını düşürebilir ve pencere odağı kaybedildiğinde devreye giren **Gizlilik Kalkanı** ile içeriği gizleyebilirsiniz.
 - **Panik İmha & Hesap Makinesi Kamuflajı:** Üst çubuktaki **Oturumu İmha Et** veya hesap makinesi simgesiyle oturumu anında sonlandırıp aktif bellek alanlarını sıfırlayabilirsiniz.
 
@@ -41,4 +41,4 @@
 
 - Bu yazılım **"olduğu gibi"** sunulmaktadır; **hiçbir mutlak güvenlik, iz bırakmama, tespit edilememe veya kesintisiz bağlantı garantisi verilemez**.
 - Doğrudan P2P bağlantı yapısı gereği karşı taraf ağ düzeyinde genel **IP adresinizi** görebilir; üçüncü taraf genel MQTT röleleri ve Google STUN sunucuları ise şifreli trafiğin bağlantı zamanlamasını ve IP adresinizi gözlemleyebilir.
-- Cihazınızdaki işletim sistemi zararlıları, donanımsal ekran/klavye kayıt araçları, zararlı tarayıcı eklentileri, fiziksel ortam dinlemeleri veya katı simetrik NAT / güvenlik duvarı engelleri uygulama kapsamı dışındadır.
+- Cihazınızdaki işletim sistemi zararlıları, donanımsal ekran/klavye kayıt araçları, zararlı tarayıcı eklentileri, fiziksel ortam dinlemeleri veya katı simetrik NAT / güvenlik duvarı engelleri uygulama kapsamı dışındadır (zorlu ağlarda Ayarlar içinden yalnızca RAM'de tutulan özel TURN sunucusu tanımlanabilir).

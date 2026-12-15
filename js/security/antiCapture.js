@@ -126,12 +126,21 @@ export class AntiCaptureShield {
       h: window.innerHeight,
       t: Date.now(),
     };
+    this._boundCleanups = [];
 
     this._bindPrivacyCurtain();
     this._bindAutoLock();
     this._bindShortcutAndClipboardLock();
     this._bindDevToolsMonitor();
     this.renderWatermark();
+  }
+
+  _addListener(target, eventName, handler, options) {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    target.addEventListener(eventName, handler, options);
+    this._boundCleanups.push(() => {
+      target.removeEventListener?.(eventName, handler, options);
+    });
   }
 
   setPasswordVerifierHash(hashHex) {
@@ -432,11 +441,11 @@ export class AntiCaptureShield {
     };
 
     ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'input'].forEach((evt) => {
-      window.addEventListener(evt, onUserActivity, { passive: true });
+      this._addListener(window, evt, onUserActivity, { passive: true });
     });
 
     if (this.el.autoLockBiometricBtn) {
-      this.el.autoLockBiometricBtn.addEventListener('click', async () => {
+      this._addListener(this.el.autoLockBiometricBtn, 'click', async () => {
         if (!this.autoLockActive || typeof this.callbacks.onBiometricUnlock !== 'function') return;
         this.el.autoLockBiometricBtn.disabled = true;
         if (this.el.autoLockError) {
@@ -474,7 +483,7 @@ export class AntiCaptureShield {
     }
 
     if (this.el.autoLockForm) {
-      this.el.autoLockForm.addEventListener('submit', async (event) => {
+      this._addListener(this.el.autoLockForm, 'submit', async (event) => {
         event.preventDefault();
         if (!this.autoLockActive) return;
 
@@ -519,13 +528,13 @@ export class AntiCaptureShield {
   }
 
   _bindPrivacyCurtain() {
-    window.addEventListener('blur', () => {
+    this._addListener(window, 'blur', () => {
       if (this.callbacks.isCurtainEnabled()) {
         this.activateCurtain('', 'privacyCurtainText');
       }
     });
 
-    document.addEventListener('visibilitychange', () => {
+    this._addListener(document, 'visibilitychange', () => {
       if (
         (document.hidden || document.visibilityState === 'hidden') &&
         this.callbacks.isCurtainEnabled()
@@ -534,7 +543,7 @@ export class AntiCaptureShield {
       }
     });
 
-    window.addEventListener('pagehide', () => {
+    this._addListener(window, 'pagehide', () => {
       if (this.callbacks.isCurtainEnabled()) {
         this.activateCurtain('', 'privacyCurtainText');
       }
@@ -543,10 +552,10 @@ export class AntiCaptureShield {
     const onFullscreenTransition = () => {
       this.markFullscreenTransition();
     };
-    document.addEventListener('fullscreenchange', onFullscreenTransition);
-    document.addEventListener('webkitfullscreenchange', onFullscreenTransition);
+    this._addListener(document, 'fullscreenchange', onFullscreenTransition);
+    this._addListener(document, 'webkitfullscreenchange', onFullscreenTransition);
 
-    window.addEventListener('resize', () => {
+    this._addListener(window, 'resize', () => {
       const now = Date.now();
       const dw = Math.abs(window.innerWidth - this.lastViewport.w);
       const dh = Math.abs(window.innerHeight - this.lastViewport.h);
@@ -590,8 +599,8 @@ export class AntiCaptureShield {
       this.tryResumeCurtain();
     };
 
-    this.el.curtain.addEventListener('click', handleResume);
-    this.el.resumeBtn.addEventListener('click', handleResume);
+    this._addListener(this.el.curtain, 'click', handleResume);
+    this._addListener(this.el.resumeBtn, 'click', handleResume);
   }
 
   _triggerDevToolsNotice() {
@@ -643,22 +652,22 @@ export class AntiCaptureShield {
   }
 
   _bindShortcutAndClipboardLock() {
-    document.addEventListener('contextmenu', (event) => {
+    this._addListener(document, 'contextmenu', (event) => {
       event.preventDefault();
     });
 
-    document.addEventListener('copy', (event) => {
+    this._addListener(document, 'copy', (event) => {
       event.preventDefault();
       clearClipboardSilently();
       this.callbacks.onSecurityAlert(t('alertClipboardCopyBlocked'), 'info');
     });
 
-    document.addEventListener('cut', (event) => {
+    this._addListener(document, 'cut', (event) => {
       event.preventDefault();
       clearClipboardSilently();
     });
 
-    document.addEventListener('paste', (event) => {
+    this._addListener(document, 'paste', (event) => {
       if (this._isChatComposerTarget(event.target) && !this.callbacks.isVirtualOnlyLocked()) {
         return;
       }
@@ -666,14 +675,14 @@ export class AntiCaptureShield {
       event.stopPropagation();
     });
 
-    document.addEventListener('selectstart', (event) => {
+    this._addListener(document, 'selectstart', (event) => {
       if (this._isEditableTarget(event.target)) {
         return;
       }
       event.preventDefault();
     });
 
-    document.addEventListener('dragstart', (event) => {
+    this._addListener(document, 'dragstart', (event) => {
       if (this._isDropzoneTarget(event.target)) {
         return;
       }
@@ -744,8 +753,9 @@ export class AntiCaptureShield {
       }
     };
 
-    window.addEventListener('keydown', handleKeyEvent, true);
-    window.addEventListener(
+    this._addListener(window, 'keydown', handleKeyEvent, true);
+    this._addListener(
+      window,
       'keyup',
       (event) => {
         const key = (event.key || '').toLowerCase();
@@ -800,6 +810,14 @@ export class AntiCaptureShield {
   }
 
   destroy() {
+    while (this._boundCleanups.length > 0) {
+      const cleanup = this._boundCleanups.pop();
+      try {
+        cleanup();
+      } catch {
+        // ignore listener removal error
+      }
+    }
     this.stopWatermarkLoop();
     this.clearAutoLockState();
     if (this.devToolsTimer !== null) {
